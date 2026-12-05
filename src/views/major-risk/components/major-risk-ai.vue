@@ -2,7 +2,7 @@
   <!-- 迷你进度条（批量识别最小化时显示） -->
   <div v-if="batchMinimized" class="mini-ai-progress" @click="batchVisible = true; batchMinimized = false">
     <div class="mini-ai-progress-header">
-      <span class="mini-ai-progress-title"><el-icon><MagicStick /></el-icon> AI重大风险隐患识别中</span>
+      <span class="mini-ai-progress-title"><el-icon><MagicStick /></el-icon> {{ batchMode === 'match' ? 'AI识别重大风险隐患中' : 'AI三要素分析中' }}</span>
       <span class="mini-ai-progress-percent">{{ batchPercentDisplay }}</span>
     </div>
     <div class="mini-ai-progress-bar-container">
@@ -23,7 +23,7 @@
   >
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI重大风险隐患识别</span>
+        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI三要素分析（第二阶段）</span>
         <button class="ai-close-btn" @click="closeSingleDialog" title="关闭">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -53,7 +53,7 @@
 
     <div v-else-if="singleDraft" class="ai-result-area">
       <el-alert type="success" :closable="false" show-icon class="result-alert">
-        <template #title>识别完成，结果已回填，请人工复核后保存</template>
+        <template #title>三要素分析完成，结果已回填，请人工复核后保存</template>
       </el-alert>
       <div class="result-section">
         <div class="section-title">命中清单条目</div>
@@ -96,7 +96,7 @@
   <el-dialog v-model="batchVisible" width="600px" :close-on-click-modal="false" :show-close="false" :close-on-press-escape="false" class="ai-batch-dialog" append-to-body>
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI批量重大风险隐患识别</span>
+        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> {{ batchDialogTitle }}</span>
         <div class="ai-dialog-header-actions">
           <button class="ai-minimize-btn" @click="batchVisible = false; batchMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -202,12 +202,15 @@ import { ref, computed, onBeforeUnmount } from 'vue';
 import { ElMessage } from 'element-plus';
 import { MagicStick } from '@element-plus/icons-vue';
 import { formatDuration } from '@/utils/format';
-import type { MajorRiskAiDraft, MajorRiskAiParams } from '../../../../shared/types';
+import type { MajorRiskAiDraft, MajorRiskAiParams, MajorRiskMatchResult } from '../../../../shared/types';
 
 const emit = defineEmits<{
-  /** 单条草稿回填（页面弹编辑框让人复核）；批量完成直接落库后通知刷新 */
+  /** 单条三要素草稿回填（页面弹编辑框让人复核） */
   (e: 'draft', draft: MajorRiskAiDraft, params: MajorRiskAiParams): void;
+  /** 第二阶段批量三要素完成：草稿由页面落库后刷新 */
   (e: 'batch-done', results: Array<{ issueId: string; draft?: MajorRiskAiDraft; success: boolean; error?: string }>, canceled?: boolean): void;
+  /** 第一阶段批量识别完成：页面把命中结论落库，再决定是否进入第二阶段 */
+  (e: 'match-done', results: MajorRiskMatchResult[], canceled?: boolean): void;
 }>();
 
 const steps = ['读取配置', '召回清单与现场记录', '提交AI', '等待响应', '生成判定'];
@@ -268,7 +271,12 @@ async function analyzeOne(params: MajorRiskAiParams): Promise<void> {
   }
 }
 
-// ==================== 批量识别 ====================
+// ==================== 批量识别 / 批量分析（共用进度弹窗） ====================
+type BatchMode = 'match' | 'analyze';
+const batchMode = ref<BatchMode>('analyze');
+const batchDialogTitle = computed(() => batchMode.value === 'match'
+  ? 'AI批量识别重大风险隐患（第一阶段）'
+  : 'AI批量三要素分析（第二阶段）');
 const batchVisible = ref(false);
 const batchLoading = ref(false);
 const batchCanceling = ref(false);
@@ -316,13 +324,15 @@ async function cancelBatch(): Promise<void> {
   }
 }
 
-/** 批量识别：订阅进度，调用 AI 批量通道，结果 emit 给页面落库 */
-async function analyzeBatch(issues: MajorRiskAiParams[]): Promise<void> {
+/** 批量任务通用骨架：第一阶段识别与第二阶段三要素共用进度、取消与中止逻辑 */
+async function runBatch(issues: MajorRiskAiParams[], mode: BatchMode): Promise<void> {
   if (!issues.length) return;
   if (batchLoading.value) {
-    ElMessage.warning('批量 AI 识别进行中，请稍候');
+    ElMessage.warning(mode === 'match' ? '批量 AI 识别进行中，请稍候' : '批量 AI 分析进行中，请稍候');
     return;
   }
+  const verb = mode === 'match' ? '识别' : '分析';
+  batchMode.value = mode;
   batchVisible.value = true;
   batchMinimized.value = false;
   batchLoading.value = true;
@@ -360,10 +370,12 @@ async function analyzeBatch(issues: MajorRiskAiParams[]): Promise<void> {
   });
 
   try {
-    const res = await window.api.ai.batchAnalyzeMajorRisks({ issues });
-    if (!res.success || !res.data) throw new Error(res.error?.message || 'AI批量识别失败');
+    const res = mode === 'match'
+      ? await window.api.ai.batchMatchMajorRisks({ issues })
+      : await window.api.ai.batchAnalyzeMajorRisks({ issues });
+    if (!res.success || !res.data) throw new Error(res.error?.message || `AI批量${verb}失败`);
 
-    const results = res.data.results;
+    const results = res.data.results as any[];
     for (const result of results) {
       const listItem = batchList.value.find(x => x.issueId === result.issueId);
       if (result.success) {
@@ -373,7 +385,7 @@ async function analyzeBatch(issues: MajorRiskAiParams[]): Promise<void> {
         if (listItem) listItem.failed = true;
       }
     }
-    if (!batchStage.value || batchStage.value === 'init' || batchStage.value === 'analyzing') {
+    if (!batchStage.value || batchStage.value === 'init' || batchStage.value === 'analyzing' || batchStage.value === 'matching') {
       batchStage.value = res.data.canceled ? 'canceled' : 'done';
     }
     batchPercent.value = 100;
@@ -381,13 +393,17 @@ async function analyzeBatch(issues: MajorRiskAiParams[]): Promise<void> {
     batchCurrent.value = res.data.canceled ? results.length : batchTotal.value;
     batchMessage.value = res.data.canceled
       ? `已中止，${batchSuccessCount.value} 条结果未应用（需重新执行才会落库）`
-      : `完成 ${batchSuccessCount.value}/${batchTotal.value} 条`;
-    // S6：把 canceled 一并传给父组件，取消时不落库半成品草稿
-    emit('batch-done', results, !!res.data.canceled);
+      : `完成 ${batchSuccessCount.value}/${batchTotal.value} 条${verb}`;
+    // 中止时结果不落库：把 canceled 一并传给页面
+    if (mode === 'match') {
+      emit('match-done', results as MajorRiskMatchResult[], !!res.data.canceled);
+    } else {
+      emit('batch-done', results, !!res.data.canceled);
+    }
   } catch (err: any) {
     batchStage.value = 'error';
-    batchMessage.value = err?.message || 'AI批量识别失败';
-    ElMessage.error(err?.message || 'AI批量识别失败');
+    batchMessage.value = err?.message || `AI批量${verb}失败`;
+    ElMessage.error(err?.message || `AI批量${verb}失败`);
   } finally {
     batchLoading.value = false;
     batchCanceling.value = false;
@@ -398,6 +414,16 @@ async function analyzeBatch(issues: MajorRiskAiParams[]): Promise<void> {
     unsubProgress?.();
     unsubProgress = null;
   }
+}
+
+/** 第一阶段：对全部问题做 AI 识别（是否命中清单） */
+async function matchBatch(issues: MajorRiskAiParams[]): Promise<void> {
+  await runBatch(issues, 'match');
+}
+
+/** 第二阶段：对已命中的问题做三要素分析 */
+async function analyzeBatch(issues: MajorRiskAiParams[]): Promise<void> {
+  await runBatch(issues, 'analyze');
 }
 
 async function handleCancel(): Promise<void> {
@@ -415,7 +441,7 @@ onBeforeUnmount(() => {
   }
 });
 
-defineExpose({ analyzeOne, analyzeBatch });
+defineExpose({ analyzeOne, analyzeBatch, matchBatch });
 </script>
 
 <style lang="scss">

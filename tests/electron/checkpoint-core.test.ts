@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   normalizeRequirement, toDomainKey, toDeviceKey, buildSemanticKey,
   detectHeaderFields, splitCheckpoints, fuzzyRequirementMatch, cellText,
+  parseLevelRange, formatLevelRange, levelApplies, levelRangeWidth, resolveCheckpointUpdate,
 } from '../../electron/services/checkpoint-core';
 
 describe('测评点知识库核心逻辑', () => {
@@ -69,18 +70,28 @@ describe('测评点知识库核心逻辑', () => {
       expect(f.get(4)).toBe('checkpoints');
       expect(f.get(5)).toBe('resultTemplate');
     });
-    it('14 列中间件模板（英文条款号 + 设备类型）', () => {
-      const f = detectHeaderFields(['ObjectType', 'RelatedAssets', 'TestItemNumber', 'StdCode', '安全控制点', '控制项', '测评方法', '结果记录']);
+    it('图片 7 列结构（控制点/控制项/检查方法/判断标准/标准类型/预期结果/设备类型）', () => {
+      const f = detectHeaderFields(['控制点', '控制项', '检查方法', '判断标准', '标准类型', '预期结果', '设备类型']);
+      expect(f.get(1)).toBe('controlPoint');
+      expect(f.get(2)).toBe('requirement');
+      expect(f.get(3)).toBe('checkpoints');
+      expect(f.get(4)).toBe('judgmentCriteria');
+      expect(f.get(5)).toBe('standardType');
+      expect(f.get(6)).toBe('resultTemplate');
+      expect(f.get(7)).toBe('deviceType');
+    });
+    it('14 列中间件模板（英文条款号已弃用，仅识别设备/控制点/控制项/检查方法）', () => {
+      const f = detectHeaderFields(['ObjectType', 'RelatedAssets', 'TestItemNumber', 'StdCode', '安全控制点', '控制项', '检查方法', '结果记录']);
       expect(f.get(1)).toBe('deviceType');
-      expect(f.get(3)).toBe('catalogNo');
+      expect(f.get(3)).toBeUndefined(); // 标准条款号已删除
       expect(f.get(5)).toBe('controlPoint');
       expect(f.get(6)).toBe('requirement');
       expect(f.get(7)).toBe('checkpoints');
     });
-    it('扩展要求 5 列（要求解读）', () => {
-      const f = detectHeaderFields(['控制点', '安全要求', '要求解读', '测评方法', '预期结果或主要证据']);
+    it('扩展要求 5 列（要求解读已弃用，不再识别）', () => {
+      const f = detectHeaderFields(['控制点', '安全要求', '要求解读', '检查方法', '预期结果或主要证据']);
       expect(f.get(2)).toBe('requirement');
-      expect(f.get(3)).toBe('interpretation');
+      expect(f.get(3)).toBeUndefined();
       expect(f.get(4)).toBe('checkpoints');
     });
   });
@@ -127,19 +138,27 @@ describe('测评点知识库核心逻辑', () => {
 describe('测评点知识库审查修复回归', () => {
   describe('S2：资产分类 id → 设备键映射（此前全断）', () => {
     it('分类 id 命中映射，不再返回空串', () => {
+      expect(toDeviceKey('machine_room')).toBe('machine_room');
+      expect(toDeviceKey('network_boundary')).toBe('network_boundary');
       expect(toDeviceKey('network_device')).toBe('network_device');
       expect(toDeviceKey('security_device')).toBe('security_device');
+      expect(toDeviceKey('server_storage')).toBe('server_storage');
+      expect(toDeviceKey('management_platform')).toBe('management_platform');
       expect(toDeviceKey('business_app')).toBe('business_app');
       expect(toDeviceKey('terminal')).toBe('terminal');
+      expect(toDeviceKey('data_resource')).toBe('');
     });
     it('安全设备不再并入网络设备', () => {
       expect(toDeviceKey('安全设备')).toBe('security_device');
       expect(toDeviceKey('网络设备')).toBe('network_device');
     });
-    it('server_storage 用 os 二次细分为 linux/windows', () => {
-      expect(toDeviceKey('server_storage', 'CentOS 7.x')).toBe('linux');
-      expect(toDeviceKey('server_storage', 'Windows Server 2019')).toBe('windows');
-      expect(toDeviceKey('server_storage')).toBe('');
+    it('中文资产名与 8 类 id 对齐，server_storage 不再按操作系统细分', () => {
+      expect(toDeviceKey('管理机房')).toBe('machine_room');
+      expect(toDeviceKey('区域边界')).toBe('network_boundary');
+      expect(toDeviceKey('服务器/存储设备')).toBe('server_storage');
+      expect(toDeviceKey('系统管理平台')).toBe('management_platform');
+      expect(toDeviceKey('server_storage', 'CentOS 7.x')).toBe('server_storage');
+      expect(toDeviceKey('server_storage', 'Windows Server 2019')).toBe('server_storage');
     });
   });
 
@@ -200,6 +219,51 @@ describe('测评点知识库审查修复回归', () => {
         '应对登录的用户进行身份标识和鉴别，身份标识具有唯一性，鉴别信息具有复杂度要求并定期更换；',
         '应对登录的用户进行身份标识和鉴别，身份标识具有唯一性，身份鉴别信息具有复杂度要求并定期更换。',
       )).not.toBeNull();
+    });
+  });
+
+  describe('适用等级：赛飞指导书按二级/三级分册分 sheet', () => {
+    it('从文件名/sheet 名解析单等级与合并等级', () => {
+      expect(parseLevelRange('Linux（三级）')).toEqual({ minLevel: 3, maxLevel: 3 });
+      expect(parseLevelRange('4、GSSF-CP22-05-【安全计算环境】测评指导书-V2.0（二级）.xlsx', '网络设备（二级）'))
+        .toEqual({ minLevel: 2, maxLevel: 2 });
+      expect(parseLevelRange('云计算（二级、三级）')).toEqual({ minLevel: 2, maxLevel: 3 });
+      expect(parseLevelRange('安全区域边界二级指导书')).toEqual({ minLevel: 2, maxLevel: 2 });
+      expect(parseLevelRange('二、三级')).toEqual({ minLevel: 2, maxLevel: 3 });
+    });
+    it('识别不到按通用 2~4，历史条目任意等级可召回', () => {
+      expect(parseLevelRange('测评点模板', '')).toEqual({ minLevel: 2, maxLevel: 4 });
+      expect(formatLevelRange(2, 4)).toBe('通用');
+      expect(formatLevelRange(3, 3)).toBe('三级');
+      expect(formatLevelRange(2, 3)).toBe('二级~三级');
+    });
+    it('模板「适用等级」列可识别', () => {
+      const f = detectHeaderFields(['控制点', '控制项', '检查方法', '适用等级']);
+      expect(f.get(4)).toBe('level');
+    });
+    it('召回按项目等级过滤，通用条目兜底', () => {
+      expect(levelApplies({ minLevel: 3, maxLevel: 3 }, 2)).toBe(false);
+      expect(levelApplies({ minLevel: 3, maxLevel: 3 }, 3)).toBe(true);
+      expect(levelApplies({ minLevel: 2, maxLevel: 3 }, 2)).toBe(true);
+      expect(levelApplies({ minLevel: 2, maxLevel: 4 }, 4)).toBe(true);
+      expect(levelApplies({ minLevel: 3, maxLevel: 3 }, undefined)).toBe(true);
+      expect(levelRangeWidth({ minLevel: 3, maxLevel: 3 })).toBe(0);
+      expect(levelRangeWidth({ minLevel: 2, maxLevel: 4 })).toBe(2);
+    });
+    it('编辑时等级区间随之更新，非法值回退旧值', () => {
+      const existing: any = {
+        id: '1', semanticKey: 'k', deviceKey: '', requirement: '应核查口令复杂度',
+        checkpoints: '["1) 核查"]', minLevel: 2, maxLevel: 4,
+      };
+      const r = resolveCheckpointUpdate(existing, { id: '1', minLevel: 3, maxLevel: 3 });
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(r.values.minLevel).toBe(3);
+        expect(r.values.maxLevel).toBe(3);
+      }
+      const bad = resolveCheckpointUpdate(existing, { id: '1', minLevel: 99, maxLevel: 3 });
+      expect(bad.ok).toBe(true);
+      if (bad.ok) expect(bad.values.minLevel).toBe(2);
     });
   });
 });

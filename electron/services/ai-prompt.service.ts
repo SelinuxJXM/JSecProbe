@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import log from 'electron-log';
 
 // 提示词功能键白名单
-export const PROMPT_KEYS = ['analyze_record', 'batch_match', 'rectify_suggestion', 'issue_desc', 'risk_analysis', 'risk_level', 'major_risk', 'batch_issue_desc', 'batch_risk_analysis', 'batch_risk_level', 'batch_major_risk', 'batch_rectify_suggestion', 'report_overview', 'report_rectification', 'knowledge_qa', 'command_recommend', 'asset_identify', 'asset_missing', 'topology_analyze', 'dashboard_insight', 'standard_diff_explain', 'standard_compliance_gap'] as const;
+export const PROMPT_KEYS = ['analyze_record', 'batch_match', 'rectify_suggestion', 'issue_desc', 'risk_analysis', 'risk_level', 'major_risk', 'major_risk_match', 'batch_issue_desc', 'batch_risk_analysis', 'batch_risk_level', 'batch_major_risk', 'batch_major_risk_match', 'batch_rectify_suggestion', 'report_overview', 'report_rectification', 'knowledge_qa', 'command_recommend', 'asset_identify', 'asset_missing', 'topology_analyze', 'dashboard_insight', 'standard_diff_explain', 'standard_compliance_gap'] as const;
 export type PromptKey = (typeof PROMPT_KEYS)[number];
 
 export const MAX_PROMPT_LENGTH = 20000;
@@ -20,7 +20,75 @@ export interface PromptVariable {
  * S4：后加的可选变量名单。校验模板完整性时排除这些变量，
  * 否则升级后所有历史自定义模板会因缺新变量被静默回退到内置，用户定制全部失效。
  */
-const OPTIONAL_VARIABLE_NAMES: ReadonlySet<string> = new Set(['测评点清单']);
+const OPTIONAL_VARIABLE_NAMES: ReadonlySet<string> = new Set(['测评点清单', '测评对象']);
+
+/**
+ * 现场测评记录写作纪律：从《赛飞科技等级保护测评指导书 V2.0》"预期结果"栏归纳而来。
+ *
+ * 指导书的"预期结果"是结果态填空模板（经核查，+编号条目+【是/否】占位），
+ * 而本程序的 conclusion 字段必须是单段正文，故只继承其"主语/语气/内容要素"，
+ * 不继承编号与占位符。规则在调用时追加到生效模板尾部：用户自定义过模板也照常生效，
+ * 不会因内置模板升级而被回退覆盖（见 withMandatoryRecordRules）。
+ */
+const RECORD_RULE_MARKER = '【测评记录写作纪律（强制）】';
+
+const UNIMPLEMENTED_RULE = `- 证据材料（图片、文档、OCR 文字、关键证据点）中找不到与某项对应的内容时，该项必须照实记为"未实现"或"未发现相关配置/记录"，compliance 填"不符合"，keyEvidencePoints 与 attachedFiles 留空数组；严禁编造配置值、文件名、状态或从常识补默认值，也不得写"证据不足""无法判断""建议补充材料"
+- "未实现"是结论正文里的事实描述，不是 compliance 取值；compliance 只允许"符合/部分符合/不符合/不适用"`;
+
+const CHECK_PATH_RULE = `- 记录须体现可复现的核查路径：正文在陈述结果事实的同时，要写明本次核查是怎么做到的——执行了什么命令、查看了哪个配置文件/管理界面/审计日志、访谈了谁或查阅了哪份制度文档（如"执行 cat /etc/login.defs 查看到 PASS_MAX_DAYS=90""在控制台『系统管理→安全设置』中查看到…"）。核查路径只写证据材料中真实出现的内容，严禁编造命令、配置路径或访谈对象；证据中没有可用命令或路径时据实写明核查所用的文档/界面，不得为凑格式虚构
+- 上一条与"不照抄操作步骤"不矛盾：禁止的是指导书"应核查/应访谈/应测试"这类尚未执行的祈使句模板；本条要求的是本次已经实际执行的核查动作与路径，属于事实陈述，必须写入正文`;
+
+const SHARED_RECORD_RULES = `${RECORD_RULE_MARKER}
+- 主语必须是"测评对象"字段给出的系统构成资产名称（如"应用系统""数据库服务器""Nginx"）；未给出时统一用"该测评对象"，严禁虚构资产名或用"测评人员/我"作主语
+- 参照测评指导书"预期结果"栏的结果态写法：只陈述实际看到的对象状态、配置位置、参数值、账号与权限、审计记录、文档名称与内容覆盖情况；绝不照抄"测评方法/测评要求"栏里"应核查、应访谈、应测试"这类尚未执行的祈使句步骤模板（那不是本次核查的事实）
+- 以"经核查，"开头（访谈证据用"经访谈，"，测试证据用"经测试，"）；指导书里的【是/否】填空须按证据写成确定事实，不留占位符
+- 结论正文严禁出现"截图""照片""图片""上传文件""附件"等载体字眼，也不写"图中显示""截图中可见"；只写图中或文件中呈现的事实本身
+- 测评点清单/预期结果参考只是"核查通过时应看到什么"的参照，不得当作已经核查到的事实引用；只写证据中真实出现的值，不推测、不补全
+${CHECK_PATH_RULE}
+- 正文为一段连贯文字：把各核查点自然融合，不使用编号列表、小标题或分项标签；不在正文复述符合性判定
+${UNIMPLEMENTED_RULE}`;
+
+const ANALYZE_RECORD_RULES = `${SHARED_RECORD_RULES}
+- 逐点覆盖：测评点清单中的每一点都要在正文中体现，证据未覆盖的点按"未实现"写明，不得只写有证据的部分`;
+
+const BATCH_MATCH_RULES = `${SHARED_RECORD_RULES}
+- 逐项覆盖：测评项列表中的每一项都必须返回一条结果，results 条数必须与输入测评项数一致；未找到证据的项按"未实现"返回，不得省略、不得合并、不得只返回匹配上的项
+- 每条结果的 assetName、itemId、requirement 原样取自输入对应测评项，不得改写或互换；主题相近的测评项（账户、权限、日志）尤其要逐项核对`;
+
+/** 把强制写作纪律追加到当前生效模板：内置模板已自带时幂等，自定义模板不会丢失。 */
+export function withMandatoryRecordRules(key: 'analyze_record' | 'batch_match', template: string): string {
+  const text = String(template || '');
+  if (!text || text.includes(RECORD_RULE_MARKER)) return text;
+  const rules = key === 'batch_match' ? BATCH_MATCH_RULES : ANALYZE_RECORD_RULES;
+  return `${text.trimEnd()}\n\n${rules}`;
+}
+
+/**
+ * 问题描述写作纪律：问题描述只写客观事实，不写风险推断。
+ *
+ * 来源：用户明确指出"SSH登录失败锁定策略未配置，存在暴力破解风险"这类输出里，
+ * 只有前半段的客观现状才是想要的问题描述，后半段"存在……风险"属于风险分析，
+ * 由风险分析页单独承载。问题描述必须真实、可核查，严禁编造。
+ *
+ * 与记录纪律同样在调用时追加到生效模板：内置模板自带 marker 幂等，自定义模板不回退。
+ */
+const ISSUE_DESC_RULE_MARKER = '【问题描述写作纪律（强制）】';
+
+const ISSUE_DESC_RULES = `${ISSUE_DESC_RULE_MARKER}
+- 问题描述只写客观现状：哪项配置/策略/功能未配置、未启用、未开启或存在具体缺口；不写原因、不写推断、不写后果
+- 严禁在描述后附带风险性/后果性尾巴，包括但不限于"存在……风险""易受……攻击""无法……""可能导致……""造成……""面临……威胁""带来……隐患""存在……漏洞"等句式；这类判断由风险分析页单独承载，问题描述里一个字都不写
+- 真实可核查：只依据输入的问题标题、控制点、控制项、当前问题描述中明确给出的事实提炼；输入未写明的配置、数值、版本、账号、文件名一律不得编造或从常识补全
+- 信息不足时如实只写已知事实，不确定的部分直接省略，宁可短也不要编；完全无内容时返回空字符串
+- 用被测对象/配置项本身作主语，一句话、不超过50字，不含"经核查""经访谈""经测试"等核查前缀，不含命令与路径，不复述符合性判定`;
+
+/** 把问题描述写作纪律追加到当前生效模板：内置模板已自带时幂等，自定义模板不会丢失。 */
+export function withMandatoryIssueDescRules(key: 'issue_desc' | 'batch_issue_desc', template: string): string {
+  void key; // 单条与批量共用同一套写作纪律；保留 key 便于调用方语义化传参与将来扩展
+  const text = String(template || '');
+  if (!text || text.includes(ISSUE_DESC_RULE_MARKER)) return text;
+  // 批量模板另自带逐项/issueId 对应规则（在内置模板里）
+  return `${text.trimEnd()}\n\n${ISSUE_DESC_RULES}`;
+}
 
 interface PromptDefinition {
   key: PromptKey;
@@ -35,105 +103,97 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
   {
     key: 'analyze_record',
     name: '撰写现场测评记录',
-    description: '单条截图/文档分析，为测评项生成测评记录（返回JSON）',
+    description: '单条证据文件分析，为测评项生成测评记录（返回JSON）',
     variables: [
+      { name: '测评对象', description: '系统构成中填写的资产名称，作为测评记录正文的主语', optional: true },
       { name: '安全控制点', description: '测评项所属的安全控制点名称' },
       { name: '测评项', description: '标准条款内容' },
       { name: '测评点清单', description: '从作业指导书召回的逐条核查点（如有），AI 应逐点覆盖', optional: true },
     ],
     builtinTemplate: `你是一名专业的等级保护测评师。请根据以下信息撰写现场测评记录：
 
+测评对象（系统构成中填写的资产名称）：{{测评对象}}
 安全控制点：{{安全控制点}}
 测评项（标准条款）：{{测评项}}
 {{测评点清单}}
 
-用户已在"关键证据点"中提供了核查证据（命令输出、配置信息、文件内容、截图等）。
+用户已在"关键证据点"中提供了核查证据（命令输出、配置内容等）。请严格基于证据撰写记录，并参照测评指导书"预期结果"栏的写法：以被测对象为主语、陈述可核验的状态与参数；正文须写明本次实际执行的核查路径（执行的命令、查看的配置/界面、访谈对象），但只写证据中真实出现的动作，不照抄指导书"应核查/应测试"这类祈使句步骤模板。
 
-请严格基于证据，撰写现场测评记录。参考以下示例格式：
-
-示例1：经核查，执行命令返回系统用户列表。root用户UID为0，存在多个系统账户。已确认/etc/shadow文件中所有用户均设置了口令，口令字段非空。身份鉴别信息具有唯一性。
-
-示例2：经核查，/etc/login.defs中配置了FAIL_MAX_ENTRIES=5，FAIL_INTERVAL=300，表示连续登录失败5次后锁定账户300秒。
+示例1：经核查，执行 cat /etc/login.defs 查看配置项，主机安全审计系统已启用登录失败处理功能，连续失败5次后锁定账户300秒，口令长度要求不低于12位。
+示例2：经核查，执行查看用户配置界面的操作，应用系统未配置登录超时自动退出策略，用户列表中存在空口令账户，该项未实现。
+（核查路径须来自证据中真实出现的内容；没有可用命令时如实写明查看的界面或文档，禁止编造命令。）
 
 要求：
-- 以"经核查，"或"经访谈，"开头（根据证据来源自动选择）
-- 描述具体做了什么核查（执行了什么命令、查看了什么文件、检查了什么配置）
-- 引用具体的配置参数、数值、版本、文件名
-- 若上面给出了「测评点清单」，须逐条对照每个测评点进行核查，确保没有遗漏；证据未覆盖的测评点要如实说明，不得编造
 - conclusion 必须是一段连贯完整的描述：把各测评点的核查结果自然融合成一段话，**严禁**使用"【逐点核查】"小标题，也**严禁**用 1）2）3）、（1）（2）等编号逐条罗列；不得出现"测评点1：""核查点："这类分项标签
-- 语句连贯、事实清晰，形成一段完整描述
-- 符合性判定只写进 compliance 字段（符合/部分符合/不符合/不适用，绝不允许输出"证据不足"等模糊判定）
-- **严禁**在 conclusion 正文里复述判定结果：不得出现"判定为符合/部分符合/不符合/不适用""判定结论""综合判定""因此判定为…""不符合…要求，判定为…"等表述。conclusion 只客观陈述核查到的事实与配置参数，是否符合由 compliance 字段独立承载
-- 严禁编造不存在的内容，所有结论必须有实际证据支撑
+- 语句连贯、事实清晰，只写结果态事实，引用实际出现的参数、数值、版本、文件名
+- 符合性判定只写进 compliance 字段（符合/部分符合/不符合/不适用）
+- **严禁**在 conclusion 正文里复述判定结果：不得出现"判定为符合/部分符合/不符合/不适用""判定结论""综合判定""因此判定为…"等表述
 - 结论末尾不要写"均满足二级要求"、"符合等保二级要求"等总结性套话
+
+${ANALYZE_RECORD_RULES}
 
 请按照以下格式返回JSON结果（不要有其他说明文字）：
 {
-  "actualOutput": "从关键证据点中提取的核心内容摘要（如无相关内容则写'无相关证据'）",
+  "actualOutput": "从关键证据点中提取的核心内容摘要（无相关证据时写'无相关证据'）",
   "keyEvidencePoints": [
     "具体描述1（仅列出与测评项相关的证据，不要用序号前缀，如: /etc/login.defs中配置了FAIL_MAX_ENTRIES=5）"
   ],
   "compliance": "符合/部分符合/不符合/不适用",
-  "conclusion": "经核查，执行命令返回系统用户列表。root用户UID为0，存在多个系统账户。已确认/etc/shadow文件中所有用户均设置了口令，口令字段非空。身份鉴别信息具有唯一性。"
+  "conclusion": "经核查，执行 cat /etc/login.defs 查看配置，资产名称已启用登录失败处理功能，连续失败5次后锁定账户300秒。"
 }
-注意：conclusion 只写一段连贯正文，不要输出任何逐点罗列、编号列表或小标题；测评点清单只用于确保核查不遗漏，不体现在输出格式里。`,
+注意：conclusion 只写一段连贯正文，须含实际执行的核查路径（命令/配置/界面/访谈），但不输出编号列表或小标题；测评点清单只用于确保核查不遗漏，不体现在输出格式里。`,
   },
   {
     key: 'batch_match',
     name: '批量智能匹配分析',
-    description: '多截图/文档批量分析，自动匹配测评项并生成记录（返回JSON）',
+    description: '多证据文件批量分析，逐项生成测评记录（返回JSON）',
     variables: [
-      { name: '证据描述', description: '截图文件列表、文档文本与OCR提取文字的汇总描述' },
-      { name: '测评项列表', description: '当前测评项清单（JSON格式）' },
+      { name: '测评对象', description: '系统构成中填写的资产名称，作为记录正文的主语', optional: true },
+      { name: '证据描述', description: '证据文件列表、文档文本与提取文字的汇总描述' },
+      { name: '测评项列表', description: '当前测评项清单（JSON格式），含逐项 assetName' },
     ],
-    builtinTemplate: `你是一名专业的等级保护测评师。请根据以下截图、文档内容，智能匹配到对应的测评项，并为每个匹配到的测评项撰写现场测评记录。
+    builtinTemplate: `你是一名专业的等级保护测评师。请依据下列证据文件内容，为测评项列表中的每一项各撰写一条现场测评记录；所有项都必须有记录，未找到证据的按"未实现"写。
 
+测评对象：{{测评对象}}
 {{证据描述}}
 
 测评项列表：
 {{测评项列表}}
 
-请逐一仔细分析每张截图和文档的具体内容（界面文字、配置项、状态信息、数据等），智能判断内容与哪些测评项相关，然后为每个匹配到的测评项撰写一段详实的测评记录。
+请逐项分析证据文件中呈现的事实（界面文字、配置项、状态信息、数据等），参照测评指导书"预期结果"栏的结果态写法，为每一项写一段客观记录。正文须写明本次实际执行的核查路径（执行的命令、查看的配置/界面、访谈对象），只写证据中真实出现的动作，不照抄指导书"应核查/应测试"这类祈使句步骤模板，更不得编造命令或路径。
 
 要求：
-- 以"经核查，"或"经访谈，"开头（根据证据来源自动选择）
-- 描述具体做了什么核查（执行了什么命令、查看了什么文件、检查了什么配置）
-- 引用具体的配置参数、数值、版本、文件名
-- 语句连贯、事实清晰，形成一段完整描述
-- 智能匹配：匹配时必须仔细，且当只有内容与测评项相关时才返回该测评项的分析结果
-- 如果截图/文档内容与某个测评项无关，不要返回该测评项的结果
-- 一个截图/文档可能匹配多个测评项，某个测评项也可能匹配多个截图/文档
-- 符合性判定只写进 compliance 字段（符合/部分符合/不符合）
-- **严禁**在 conclusion 正文里复述判定结果：不得出现"判定为符合/部分符合/不符合""判定结论""综合判定""因此判定为…""不符合…要求，判定为…"等表述。conclusion 只客观陈述核查到的事实与配置参数，是否符合由 compliance 字段独立承载
-- 若测评项带有 checkpoints（测评点清单），须逐条对照进行核查，确保没有遗漏；证据未覆盖的测评点要如实说明
-- 每个 conclusion 必须是一段连贯完整的描述：把各测评点核查结果自然融合成一段话，**严禁**使用"【逐点核查】"小标题，也**严禁**用 1）2）3）、（1）（2）等编号逐条罗列；不得出现"测评点1：""核查点："这类分项标签
-- 若测评项带有 interpretation（条款解读），以其作为理解条款含义与风险点的依据，但仍以实际证据判定
+- 每条 conclusion 必须是一段连贯完整的描述：把各测评点核查结果自然融合成一段话，**严禁**使用"【逐点核查】"小标题，也**严禁**用 1）2）3）、（1）（2）等编号逐条罗列；不得出现"测评点1：""核查点："这类分项标签
+- 符合性判定只写进 compliance 字段（符合/部分符合/不符合/不适用），**严禁**在 conclusion 正文里复述判定结果
+- 若测评项带有 judgmentCriteria（判断标准），以它规定的满足/部分满足/不符合规则得出 compliance，但仍以实际证据判定；它与本清单的测评点同源时不重复引用
+- 若测评项带有 standardType（标准类型，安全通用要求/安全扩展要求），仅作条款类别参考，不改变判定口径
 - 若测评项带有 resultTemplate（预期结果参考），仅作为"核查通过时应看到什么"的参照来对照当前证据；它与本清单的测评点同源时不重复引用
-- 严禁编造不存在的内容，所有结论必须有实际证据支撑
 - 结论末尾不要写"均满足二级要求"、"符合等保二级要求"等总结性套话
-- 对于每个匹配到的测评项，从文件列表中选出与该测评项证据直接相关的截图或文档，填入 attachedFiles 数组（每项含 file 文件名与 requirement 该图证明的条款原文）
-- 极其重要：attachedFiles 里每个文件的 requirement 必须与本条 result 的 requirement 一致。程序会校验，不一致的文件会被判为错配并丢弃。宁可某个测评项的 attachedFiles 为空，也不要把不相关的文件硬塞进去——例如"防火墙特征库升级"截图不能作为"日志审计"测评项的证据
+- 对于每个测评项，从文件列表中选出与该测评项证据直接相关的文件，填入 attachedFiles 数组（每项含 file 文件名与 requirement 该文件证明的条款原文）；未实现时该数组为空
+- 极其重要：attachedFiles 里每个文件的 requirement 必须与本条 result 的 requirement 一致。程序会校验，不一致的文件会被判为错配并丢弃。宁可某个测评项的 attachedFiles 为空，也不要把不相关的文件硬塞进去
 - 如果某个文件与多个测评项都直接相关，可以在多个测评项的 attachedFiles 中都列出
 - 极其重要：每个结果的 itemId、requirement、conclusion、attachedFiles 必须严格属于同一个测评项。逐项独立撰写，**严禁**把 A 项的结论或附件写到 B 项的 itemId 下；多个测评项主题相近（如都涉及账户、权限、日志）时尤其要逐项核对，不得互换
+
+${BATCH_MATCH_RULES}
 
 请严格按照以下JSON格式返回结果（不要有其他说明文字）：
 {
   "results": [
     {
-      "itemId": "匹配到的测评项ID",
-      "requirement": "原样复制本条 result 所对应测评项的 requirement 标准条款原文，用于校验对应关系（必须是输入里那一条的原文，不得张冠李戴）",
+      "itemId": "原样复制输入测评项的id",
+      "requirement": "原样复制本条 result 所对应测评项的 requirement 标准条款原文，用于校验对应关系（不得张冠李戴）",
       "keyEvidencePoints": [
         "具体描述1（仅列出与测评项相关的证据，如: FAIL_LOGIN_ENABLED=yes）"
       ],
       "attachedFiles": [
-        {"file": "截图：截图文件名1.png", "requirement": "该截图证明的测评项条款原文（必须是本条 result 的 requirement，说明这张图为什么支撑本条结论）"}
+        {"file": "证据文件：文件名1.png", "requirement": "该文件证明的测评项条款原文（必须是本条 result 的 requirement）"}
       ],
-      "compliance": "符合/部分符合/不符合",
-      "conclusion": "经核查，/etc/login.defs中配置了FAIL_MAX_ENTRIES=5，FAIL_INTERVAL=300，表示连续登录失败5次后锁定账户300秒。"
+      "compliance": "符合/部分符合/不符合/不适用",
+      "conclusion": "经核查，执行 cat /etc/login.defs 查看配置，资产名称已配置登录失败处理策略，连续失败5次后锁定账户300秒。"
     }
   ]
 }
-注意：每个 conclusion 只写一段连贯正文，不要输出任何逐点罗列、编号列表或小标题；checkpoints 只用于确保核查不遗漏，不体现在输出格式里。requirement 字段必须原样回传对应测评项的条款原文，便于程序校验 itemId 与结论没有错配。`,
+注意：results 必须覆盖输入测评项列表的全部条目；每个 conclusion 只写一段连贯正文且须含实际执行的核查路径（命令/配置/界面/访谈），不要输出任何逐点罗列、编号列表或小标题。requirement 字段必须原样回传对应测评项的条款原文，便于程序校验 itemId 与结论没有错配。`,
   },
   {
     key: 'rectify_suggestion',
@@ -168,7 +228,7 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
   {
     key: 'issue_desc',
     name: '一句话问题描述',
-    description: '从问题信息中提炼一句话核心风险描述',
+    description: '从问题信息中提炼一句话客观问题描述（只写事实，不写风险）',
     variables: [
       { name: '问题标题', description: '问题的标题' },
       { name: '安全域', description: '问题所属安全域' },
@@ -176,7 +236,7 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
       { name: '控制项', description: '问题所属控制项名称' },
       { name: '问题描述', description: '当前的详细问题描述' },
     ],
-    builtinTemplate: `你是一名专业的等级保护测评师。请根据以下问题信息，提取出一句话的核心问题描述。
+    builtinTemplate: `你是一名专业的等级保护测评师。请根据以下问题信息，提取出一句话的客观问题描述。
 
 问题标题：{{问题标题}}
 安全域：{{安全域}}
@@ -185,16 +245,17 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
 当前问题描述：{{问题描述}}
 
 要求：
-- 用一句话（不超过50字）概括问题的本质
-- 直接指出安全风险或合规缺失，不要描述核查过程
-- 不要包含"经核查"、"经访谈"等前缀
-- 不要包含具体命令、路径等细节信息
-- 聚焦于"存在什么风险"或"缺少什么防护"
+- 用一句话（不超过50字）客观描述问题现状：哪项配置/策略/功能未配置、未启用、未开启或存在具体缺口
+- 只写"是什么问题"，不写"会有什么风险"；风险判断由其他环节负责，这里一个字都不写
+- 严格依据上面给出的问题信息提炼，不得编造配置、数值、账号或文件名，不确定的部分如实省略
+- 不要包含"经核查""经访谈"等前缀，不要包含具体命令、路径等细节
 
-示例：
-- "SSH登录失败锁定策略未配置，存在暴力破解风险"
-- "系统密码复杂度策略未启用，易受字典攻击"
-- "日志审计功能未开启，无法追溯安全事件"
+示例（只描述客观事实，不带风险尾巴）：
+- "SSH登录失败锁定策略未配置"
+- "系统密码复杂度策略未启用"
+- "日志审计功能未开启"
+
+${ISSUE_DESC_RULES}
 
 请直接返回问题描述文本，不要JSON格式，不要解释。`,
   },
@@ -319,6 +380,48 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
 
 只输出一个 JSON 对象，不要 Markdown 围栏、不要解释：
 {"catalogId":"条目编号或空字符串","catalogTitle":"条目标题或空字符串","relevance":"相关性一段话","severity":"严重性一段话","frequency":"高发性一段话","verdict":"major或non_major或pending","conclusion":"综合判定理由"}`,
+  },
+  {
+    key: 'major_risk_match',
+    name: '重大风险隐患·AI识别（第一阶段）',
+    description: '仅判断问题是否命中《重大风险隐患清单》条目并给出匹配依据，不输出三要素与最终判定（返回 JSON）',
+    variables: [
+      { name: '问题标题', description: '问题的标题' },
+      { name: '安全域', description: '问题所属安全域' },
+      { name: '控制点', description: '问题所属控制点' },
+      { name: '控制项', description: '问题所属控制项名称' },
+      { name: '测评对象', description: '问题关联的测评对象/资产名称' },
+      { name: '问题描述', description: '来自风险分析页的问题描述' },
+      { name: '初判等级', description: '问题清单中的初判风险等级' },
+      { name: '清单候选', description: '从重大风险隐患清单中召回的候选条目' },
+      { name: '现场测评记录', description: '检索到的现场测评记录片段' },
+    ],
+    builtinTemplate: `你是一名资深网络安全等级保护测评专家。本阶段只做一件事：判断下面这条问题是否命中《重大风险隐患清单》中的某一条目。不要做风险三要素分析，不要给出最终判定。
+
+待识别问题：
+问题标题：{{问题标题}}
+安全域：{{安全域}}
+控制点：{{控制点}}
+控制项：{{控制项}}
+测评对象：{{测评对象}}
+问题描述：{{问题描述}}
+初判等级：{{初判等级}}
+
+《重大风险隐患清单》候选条目：
+{{清单候选}}
+
+相关现场测评记录：
+{{现场测评记录}}
+
+识别原则：
+1. 只有当问题描述中的事实与某条候选条目的判定要点实质一致时，才判 matched=true；仅有相同安全域、相同控制点或泛泛相似不得判命中。
+2. catalogId 必须原样取自候选条目的编号，catalogTitle 原样取自同条目标题；严禁编造编号或把两条条目的编号与标题错配。
+3. 没有任何条目实质吻合，或候选为空时，判 matched=false，catalogId 与 catalogTitle 均为空字符串 ""。
+4. reason 用 60～120 字说明事实依据：指出命中/未命中的具体条款要点与现场事实；不得臆造现场记录中不存在的内容。
+5. 本阶段严禁输出 relevance / severity / frequency / verdict / conclusion 等字段。
+
+只输出一个 JSON 对象，不要 Markdown 围栏、不要解释：
+{"matched":true或false,"catalogId":"候选编号或空字符串","catalogTitle":"候选标题或空字符串","reason":"匹配依据"}`,
   },
   {
     key: 'report_overview',
@@ -698,21 +801,27 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
   {
     key: 'batch_issue_desc',
     name: '批量·一句话问题描述',
-    description: '一次为多条问题生成一句话核心描述（返回带issueId的JSON数组）',
+    description: '一次为多条问题生成一句话客观问题描述（只写事实，返回带issueId的JSON数组）',
     variables: [{ name: '问题清单', description: '多条问题，每条以 --- 问题 issueId=xxx --- 分隔' }],
-    builtinTemplate: `你是一名专业的等级保护测评师。请为下面每一条问题各提取一句核心问题描述。
+    builtinTemplate: `你是一名专业的等级保护测评师。请为下面每一条问题各提取一句客观问题描述。
 
 {{问题清单}}
 
 要求：
 - 为清单中的每一条问题各输出一项，不得遗漏、不得合并
-- 每项用一句话（不超过50字）概括问题本质，直接指出安全风险或合规缺失，不描述核查过程
+- 每项用一句话（不超过50字）客观描述该问题的现状：哪项配置/策略/功能未配置、未启用、未开启或存在具体缺口
+- 只写"是什么问题"，不写"会有什么风险"；严禁附带"存在……风险""易受……攻击""无法……""可能导致……"等风险或后果尾巴
+- 严格依据该条问题给出的信息提炼，不得编造配置、数值、账号或文件名，不确定的部分如实省略
 - 不要包含"经核查""经访谈"等前缀，不要包含命令、路径等细节
 - issueId 必须原样取自对应问题的 issueId，严禁改写或编造；description 只写该问题的内容，不得串到别的问题
 - 若某条信息不足无法提炼，description 填空字符串 ""
 
+${ISSUE_DESC_RULES}
+
+示例（只描述客观事实）："SSH登录失败锁定策略未配置"、"系统密码复杂度策略未启用"、"日志审计功能未开启"
+
 只输出 JSON 对象（不要代码围栏、不要解释）：
-{"results":[{"issueId":"原样id","description":"一句话描述"}]}`,
+{"results":[{"issueId":"原样id","description":"客观问题描述"}]}`,
   },
   {
     key: 'batch_risk_analysis',
@@ -797,6 +906,26 @@ export const BUILTIN_PROMPTS: PromptDefinition[] = [
 
 只输出 JSON 对象（不要代码围栏、不要解释）：
 {"results":[{"issueId":"原样id","catalogId":"编号或空","catalogTitle":"标题或空","relevance":"相关性一段","severity":"严重性一段","frequency":"高发性一段","verdict":"major或non_major或pending","conclusion":"综合判定理由"}]}`,
+  },
+  {
+    key: 'batch_major_risk_match',
+    name: '批量·重大风险隐患AI识别（第一阶段）',
+    description: '一次为多条问题判断是否命中重大风险隐患清单（返回带 issueId 的 JSON 数组）',
+    variables: [{ name: '问题清单', description: '多条问题，每条以 --- 问题 issueId=xxx --- 分隔，含清单候选与现场测评记录' }],
+    builtinTemplate: `你是一名资深网络安全等级保护测评专家。本阶段只做问题与《重大风险隐患清单》的匹配识别，不做三要素分析，不给最终判定。
+
+{{问题清单}}
+
+识别要求：
+- 为每条问题各输出一项，不得遗漏、不得合并
+- 只有问题事实与候选条目的判定要点实质一致时 matched=true；仅同安全域/同控制点或泛泛相似不算命中
+- catalogId/catalogTitle 必须原样取自该问题对应的同一条候选条目，严禁编造或错配；未命中两者填空字符串 ""
+- reason 用 60～120 字写出命中的具体条款要点与现场事实依据，不得臆造
+- issueId 必须原样取自对应问题，严禁改写、编造或串到别的问题
+- 严禁输出 relevance / severity / frequency / verdict / conclusion 字段
+
+只输出 JSON 对象（不要代码围栏、不要解释）：
+{"results":[{"issueId":"原样id","matched":true或false,"catalogId":"候选编号或空","catalogTitle":"候选标题或空","reason":"匹配依据"}]}`,
   },
 ];
 

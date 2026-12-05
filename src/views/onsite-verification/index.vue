@@ -8,6 +8,7 @@
       :project-id="String($route.params.id || '')"
       :standard-id="standardInfo?.id"
       :domain-id="currentDomainId"
+      :level="Number(project?.level) || 3"
       ref="aiAnalysisRef"
     />
 
@@ -56,6 +57,11 @@
           <div class="phase-step" @click="goToPhase('major-risk')">
             <span class="step-num">5</span>
             <span class="step-text">重大风险隐患</span>
+          </div>
+          <div class="step-connector" />
+          <div class="phase-step" @click="goToPhase('report')">
+            <span class="step-num">6</span>
+            <span class="step-text">项目报告</span>
           </div>
         </div>
       </div>
@@ -334,13 +340,9 @@
         @update:collapsed="rightCollapsed = $event"
       />
 
-      <!-- 右面板折叠按钮 -->
-      <button v-show="!rightCollapsed" class="toggle-btn-right" :style="rightToggleStyle" @click="rightCollapsed = !rightCollapsed">
-        ›
-      </button>
-      <!-- 右面板浮动按钮 -->
-      <button v-show="rightCollapsed" class="right-float-btn" @click="rightCollapsed = false">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <!-- 右面板折叠按钮：与左侧镜像对称，始终显示在边缘 -->
+      <button class="toggle-btn-right" :style="rightToggleStyle" @click="rightCollapsed = !rightCollapsed">
+        {{ rightCollapsed ? '‹' : '›' }}
       </button>
     </div>
 
@@ -412,7 +414,8 @@ const progress = ref({
 
 // 面板折叠状态
 const leftCollapsed = ref(false);
-const rightCollapsed = ref(false);
+// 知识库默认折叠：折叠态与左侧栏一致，用细长的边缘小按钮，而非蓝色浮动按钮
+const rightCollapsed = ref(true);
 
 // 测评项树
 const treeData = ref<any[]>([]);
@@ -1005,6 +1008,8 @@ async function selectAsset(asset: any) {
         // S2/S3：AI 测评点召回需要资产类别 + 操作系统 + 域，此前全部缺失导致设备维度召回失效
         assetCategory: asset.category || '',
         assetOs: asset.os || '',
+        // 测评记录须以「系统构成」中填写的资产名称为主语，随行透传给 AI
+        assetName: asset.name || '',
         domainId: asset.domainId || currentDomainId.value || '',
         controlPoint: item.controlPoint || item.requirement,
         requirement: item.requirement,
@@ -2375,32 +2380,6 @@ onUpdated(() => {
   &:hover {
     background: var(--color-primary-light, #EFF6FF);
     color: var(--color-primary, #1B5FD9);
-  }
-}
-
-// 右面板浮动按钮
-.right-float-btn {
-  position: fixed;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 32px;
-  height: 64px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--color-primary, #1B5FD9);
-  color: #fff;
-  font-size: 14px;
-  border: none;
-  border-radius: var(--radius-sm) 0 0 4px;
-  cursor: pointer;
-  z-index: 20;
-  transition: background 0.15s;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.05);
-
-  &:hover {
-    background: #1550B8;
   }
 }
 

@@ -15,18 +15,22 @@
         <div class="phase-pill" @click="goToPhase('risk-analysis')"><span class="pill-num">3</span>风险分析</div>
         <div class="phase-pill" @click="goToPhase('issues')"><span class="pill-num">4</span>整改建议</div>
         <div class="phase-pill active"><span class="pill-num">5</span>重大风险隐患</div>
+        <div class="phase-pill" @click="goToPhase('report')"><span class="pill-num">6</span>项目报告</div>
       </div>
     </div>
 
     <div class="page-header">
       <div>
         <div class="page-header-title">重大风险隐患识别与分析</div>
-        <div class="page-header-desc">依据《重大风险隐患清单》与现场测评记录，按相关性、严重性、高发性三要素逐条判定</div>
+        <div class="page-header-desc">分两步完成：先 AI 识别命中清单的问题，再对命中问题做三要素分析并人工确认</div>
       </div>
       <div class="page-header-actions">
         <el-button class="action-btn action-secondary" :icon="Collection" @click="openCatalog">清单管理</el-button>
-        <el-button class="action-btn action-primary" type="primary" data-guide="major-risk-batch" :icon="MagicStick" :loading="batchStarting" @click="handleBatchAnalyze">
-          批量AI识别
+        <el-button class="action-btn action-primary" type="primary" data-guide="major-risk-batch" :icon="MagicStick" :loading="matchStarting" @click="handleRunMatch">
+          AI识别重大风险隐患
+        </el-button>
+        <el-button class="action-btn action-secondary" :icon="MagicStick" :loading="analyzingStarting" @click="handleRunAnalysis">
+          批量三要素分析
         </el-button>
         <el-button class="action-btn action-secondary" :icon="Download" :loading="exporting" @click="handleExport">导出</el-button>
       </div>
@@ -37,13 +41,15 @@
       title="第一次做重大风险隐患识别？看这三点"
       :tips="[
         '先在「清单管理」导入或编辑你提供的《重大风险隐患清单》，启用需要参与判定的条目。',
-        '逐条点「AI识别」：系统会从清单召回候选条目、检索该问题的现场测评记录，按相关性/严重性/高发性各写一段并给出判定。',
-        'AI 结果需人工复核：在编辑框修改三要素与结论后保存，最终结论会纳入项目报告的「重大风险隐患识别与分析」章节。',
+        '第一步点「AI识别重大风险隐患」：系统逐条比对清单与现场记录，识别完成后页面只保留命中问题，并记录每条的匹配依据。',
+        '第二步点「批量三要素分析」或逐条分析：按相关性、严重性、高发性给出判定，人工复核保存后纳入项目报告「重大风险隐患识别与分析」章节。',
       ]"
     />
 
     <div class="stat-cards-row">
       <div class="stat-card"><div class="stat-icon stat-total"><el-icon><Document /></el-icon></div><div class="stat-body"><div class="stat-label">问题总数</div><div class="stat-value">{{ summary.total }}</div></div></div>
+      <div class="stat-card"><div class="stat-icon stat-total"><el-icon><CircleCheck /></el-icon></div><div class="stat-body"><div class="stat-label">已识别</div><div class="stat-value">{{ summary.identified }}</div></div></div>
+      <div class="stat-card"><div class="stat-icon stat-major"><el-icon><Warning /></el-icon></div><div class="stat-body"><div class="stat-label">命中问题</div><div class="stat-value">{{ summary.matched }}</div></div></div>
       <div class="stat-card"><div class="stat-icon stat-major"><el-icon><Warning /></el-icon></div><div class="stat-body"><div class="stat-label">属于重大隐患</div><div class="stat-value">{{ summary.major }}</div></div></div>
       <div class="stat-card"><div class="stat-icon stat-none"><el-icon><CircleCheck /></el-icon></div><div class="stat-body"><div class="stat-label">不属于</div><div class="stat-value">{{ summary.nonMajor }}</div></div></div>
       <div class="stat-card"><div class="stat-icon stat-pending"><el-icon><Clock /></el-icon></div><div class="stat-body"><div class="stat-label">待判定</div><div class="stat-value">{{ summary.pending }}</div></div></div>
@@ -65,6 +71,10 @@
               </el-select>
             </el-form-item>
           </el-form>
+          <div class="stage-switch">
+            <el-switch v-model="matchedOnly" :disabled="summary.identified === 0" active-text="仅显示匹配问题" />
+            <span class="toolbar-tip">识别完成后默认只显示命中问题；关闭可查看全部问题并重新识别</span>
+          </div>
           <div class="toolbar-tip">问题描述来自「风险分析」页，问题在这里与其共用同一份数据</div>
         </div>
         <div class="toolbar-right">
@@ -92,7 +102,10 @@
           <template #default="{ row }"><el-tag :type="riskTagType(row.riskLevel)" effect="dark">{{ riskLabel(row.riskLevel) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="命中清单" width="180" show-overflow-tooltip>
-          <template #default="{ row }"><span :class="{ 'hit-none': !row.catalogTitle }">{{ row.catalogTitle || '未命中' }}</span></template>
+          <template #default="{ row }"><span :class="{ 'hit-none': !row.catalogTitle }">{{ row.catalogTitle || '未命中/未识别' }}</span></template>
+        </el-table-column>
+        <el-table-column label="匹配依据" min-width="240" show-overflow-tooltip>
+          <template #default="{ row }"><span :class="{ 'hit-none': !row.matchReason }">{{ row.matchReason || '—' }}</span></template>
         </el-table-column>
         <el-table-column label="判定结论" width="130" align="center">
           <template #default="{ row }">
@@ -104,8 +117,8 @@
         </el-table-column>
         <el-table-column label="操作" width="200" fixed="right" align="center">
           <template #default="{ row }">
-            <el-tooltip content="AI识别（三要素分析）" placement="top" :show-after="500">
-              <el-button link type="primary" size="small" :icon="MagicStick" @click="handleAnalyze(row)" />
+            <el-tooltip content="AI三要素分析（第二阶段）" placement="top" :show-after="500">
+              <el-button link type="primary" size="small" :icon="MagicStick" :disabled="row.matchStatus === 'unmatched'" @click="handleAnalyze(row)" />
             </el-tooltip>
             <el-tooltip content="人工复核 / 编辑" placement="top" :show-after="500">
               <el-button link type="success" size="small" :icon="EditPen" @click="handleEdit(row)" />
@@ -119,7 +132,7 @@
     </div>
 
     <!-- 人工复核 / 编辑弹窗 -->
-    <el-dialog v-model="editVisible" title="重大风险隐患分析 · 人工复核" width="820px" :close-on-click-modal="false" append-to-body>
+    <el-dialog v-model="editVisible" title="重大风险隐患三要素分析 · 人工复核（第二阶段）" width="820px" :close-on-click-modal="false" append-to-body>
       <div v-if="editRow" class="review-context">
         <div class="review-item"><span class="review-label">问题描述</span><span class="review-text">{{ editRow.issueDescription }}</span></div>
         <div class="review-meta">
@@ -127,6 +140,10 @@
           <span>测评对象：{{ editRow.assetName || '—' }}</span>
           <span>控制点：{{ editRow.controlPoint || '—' }}</span>
           <span>初判等级：{{ riskLabel(editRow.riskLevel) }}</span>
+        </div>
+        <div class="review-item" v-if="editRow.matchReason">
+          <span class="review-label">识别依据</span>
+          <span class="review-text">{{ editRow.matchReason }}</span>
         </div>
         <div class="review-item">
           <span class="review-label">命中清单</span>
@@ -226,6 +243,7 @@
     <MajorRiskAi
       ref="aiRef"
       @draft="onAiDraft"
+      @match-done="onMatchDone"
       @batch-done="onBatchDone"
     />
   </div>
@@ -241,7 +259,7 @@ import {
 } from '@element-plus/icons-vue';
 import type {
   MajorRiskRow, MajorRiskSummary, MajorRiskCatalogItem, MajorRiskAiDraft,
-  MajorRiskAiParams, MajorRiskVerdict,
+  MajorRiskAiParams, MajorRiskMatchResult, MajorRiskVerdict,
 } from '../../../shared/types';
 import PageHint from '@/components/PageHint/index.vue';
 import { useProjectNav } from '@/composables/useProjectNav';
@@ -255,19 +273,26 @@ const project = ref<any>(null);
 const loading = ref(false);
 const saving = ref(false);
 const exporting = ref(false);
-const batchStarting = ref(false);
+const matchStarting = ref(false);
+const analyzingStarting = ref(false);
 const rows = ref<MajorRiskRow[]>([]);
+// 第一阶段识别完成后默认只看命中问题；历史数据（未跑识别）仍显示全部
+const matchedOnly = ref(true);
 // 分页：与风险分析 / 整改建议页保持一致（默认每页 10 条）
 const pagination = reactive({ page: 1, pageSize: 10 });
-const summary = ref<MajorRiskSummary>({ total: 0, analyzed: 0, pending: 0, major: 0, nonMajor: 0, catalogCount: 0 });
+const summary = ref<MajorRiskSummary>({
+  total: 0, analyzed: 0, pending: 0, major: 0, nonMajor: 0, catalogCount: 0,
+  identified: 0, matched: 0, unmatched: 0,
+});
 const filterForm = reactive({ keyword: '', verdict: '' });
 const aiRef = ref<InstanceType<typeof MajorRiskAi> | null>(null);
 
 const filteredRows = computed(() => {
   const kw = filterForm.keyword.trim().toLowerCase();
   return rows.value.filter(r => {
+    if (matchedOnly.value && summary.value.identified > 0 && r.matchStatus !== 'matched') return false;
     if (filterForm.verdict && r.verdict !== filterForm.verdict) return false;
-    if (kw && !`${r.issueDescription} ${r.catalogTitle || ''} ${r.assetName || ''}`.toLowerCase().includes(kw)) return false;
+    if (kw && !`${r.issueDescription} ${r.catalogTitle || ''} ${r.matchReason || ''} ${r.assetName || ''}`.toLowerCase().includes(kw)) return false;
     return true;
   });
 });
@@ -277,7 +302,7 @@ const pagedRows = computed(() => {
   return filteredRows.value.slice(start, start + pagination.pageSize);
 });
 // 筛选条件变化回到第一页，避免停在第 N 页却因结果变少而显示空白
-watch(() => [filterForm.keyword, filterForm.verdict], () => { pagination.page = 1; });
+watch(() => [filterForm.keyword, filterForm.verdict, matchedOnly.value], () => { pagination.page = 1; });
 // 删除/清空导致当前页无数据时回退一页，避免空页
 watch(() => filteredRows.value.length, (len) => {
   const maxPage = Math.max(1, Math.ceil(len / pagination.pageSize));
@@ -338,21 +363,82 @@ async function handleAnalyze(row: MajorRiskRow): Promise<void> {
   await aiRef.value?.analyzeOne(toAiParams(row));
 }
 
-async function handleBatchAnalyze(): Promise<void> {
-  const targets = filteredRows.value;
+/** 第一阶段：对全部问题做 AI 识别，与清单逐条比对，不做三要素 */
+async function handleRunMatch(): Promise<void> {
+  const targets = rows.value;
   if (!targets.length) { ElMessage.warning('没有可识别的问题'); return; }
   try {
     await ElMessageBox.confirm(
-      `将对当前筛选出的 ${targets.length} 条问题分批进行 AI 三要素识别（每批最多5条），结果会先保存为 AI 草稿，之后仍需人工复核。是否继续？`,
-      '批量AI识别',
-      { confirmButtonText: '开始', cancelButtonText: '取消', type: 'info' }
+      `将对全部 ${targets.length} 条问题做 AI 识别（与《重大风险隐患清单》逐条比对，每批最多5条）。识别结果会覆盖已有的三要素与判定，页面随后只显示命中问题。是否继续？`,
+      'AI识别重大风险隐患',
+      { confirmButtonText: '开始识别', cancelButtonText: '取消', type: 'info' }
     );
   } catch { return; }
-  batchStarting.value = true;
+  matchStarting.value = true;
+  try {
+    await aiRef.value?.matchBatch(targets.map(toAiParams));
+  } finally {
+    matchStarting.value = false;
+  }
+}
+
+/** 第一阶段完成：落库命中结论，并切换到"只看命中问题" */
+async function onMatchDone(results: MajorRiskMatchResult[], canceled = false): Promise<void> {
+  if (canceled) {
+    ElMessage.warning('识别已中止，已完成的部分未应用');
+    await loadData();
+    return;
+  }
+  const usable = results.filter(r => r.success);
+  const failed = results.length - usable.length;
+  if (!usable.length) {
+    ElMessage.error('AI 识别未返回可用结果，请检查 AI 配置后重试');
+    await loadData();
+    return;
+  }
+  try {
+    const res = await window.api.majorRisk.applyMatch({
+      projectId: projectId.value,
+      results: usable.map(r => ({
+        issueId: r.issueId,
+        matched: r.matched,
+        catalogId: r.catalogId,
+        catalogTitle: r.catalogTitle,
+        reason: r.reason,
+      })),
+    });
+    if (!res.success || !res.data) throw new Error(res.error?.message || '保存识别结果失败');
+    matchedOnly.value = true;
+    if (failed > 0) {
+      ElMessage.warning(`识别完成：命中 ${res.data.matched} 条，未命中 ${res.data.unmatched} 条；${failed} 条识别失败未更新`);
+    } else {
+      ElMessage.success(`识别完成：命中 ${res.data.matched} 条，未命中 ${res.data.unmatched} 条；页面已切换到命中问题`);
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.message || '保存识别结果失败');
+  }
+  await loadData();
+}
+
+/** 第二阶段：仅对命中问题做三要素分析 */
+async function handleRunAnalysis(): Promise<void> {
+  const targets = filteredRows.value;
+  if (!targets.length) {
+    ElMessage.warning(summary.value.matched === 0 ? '请先完成 AI 识别并命中问题' : '当前筛选下没有可分析的问题');
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将对当前匹配出的 ${targets.length} 条问题做 AI 三要素分析（每批最多5条），结果先保存为 AI 草稿，仍需逐条人工复核。是否继续？`,
+      '批量三要素分析',
+      { confirmButtonText: '开始分析', cancelButtonText: '取消', type: 'info' }
+    );
+  } catch { return; }
+  analyzingStarting.value = true;
   try {
     await aiRef.value?.analyzeBatch(targets.map(toAiParams));
   } finally {
-    batchStarting.value = false;
+    analyzingStarting.value = false;
   }
 }
 
@@ -472,7 +558,7 @@ async function onBatchDone(results: Array<{ issueId: string; draft?: MajorRiskAi
 
 async function handleClear(row: MajorRiskRow): Promise<void> {
   try {
-    await ElMessageBox.confirm(`确认清空「${row.issueTitle || '该问题'}」的分析结果？`, '提示', { type: 'warning' });
+    await ElMessageBox.confirm(`确认清空「${row.issueTitle || '该问题'}」的识别与三要素分析结果？`, '提示', { type: 'warning' });
   } catch { return; }
   try {
     const res = await window.api.majorRisk.clear({ issueId: row.issueId, projectId: row.projectId || projectId.value });
@@ -705,7 +791,7 @@ onMounted(async () => {
     }
   }
 }
-.stat-cards-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 16px; }
+.stat-cards-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .stat-card { display: flex; align-items: center; gap: 12px; padding: 16px; background: var(--color-bg-card); border: 1px solid var(--color-border-light); border-radius: 8px; }
 .stat-icon { width: 42px; height: 42px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; }
 .stat-total { background: var(--color-primary-light); color: var(--color-primary); }
@@ -720,6 +806,7 @@ onMounted(async () => {
 .toolbar-left { display: flex; flex-direction: column; gap: 4px; }
 .filter-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .toolbar-tip { font-size: 12px; color: var(--color-text-tertiary); }
+.stage-switch { display: flex; align-items: center; gap: 10px; }
 .hit-none { color: var(--color-text-placeholder); }
 .review-context { background: var(--color-bg-page); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; }
 .review-item { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 8px; }

@@ -35,3 +35,49 @@ export function stripVerdictTail(conclusion: string): string {
   }
   return cleaned;
 }
+
+/** 证据缺失时的统一记录口径：按"未实现"写，主语取系统构成中的资产名称。 */
+export function buildUnimplementedConclusion(assetName?: string): string {
+  const subject = String(assetName || '').trim() || '该测评对象';
+  return `经核查，${subject}未在证据材料中呈现与本测评项相关的配置、记录或访谈内容，该测评项未实现。`;
+}
+
+export interface BatchResultLike {
+  itemId: string;
+  requirement?: string;
+  compliance?: string;
+  conclusion?: string;
+  keyEvidencePoints?: string[];
+  attachedFiles?: any[];
+  [key: string]: any;
+}
+
+/**
+ * 批量 AI 漏返测评项时补齐"未实现"记录，保证每条测评项都有记录。
+ *
+ * 仅在 AI 已返回至少一条结果时调用：整批解析失败是接口/输出故障，
+ * 不能把故障伪装成"未实现"。补齐项带 __unimplementedFallback 标记供提示语计数。
+ */
+export function fillMissingBatchResults<T extends BatchResultLike>(
+  items: Array<{ id: string; requirement?: string; assetName?: string }>,
+  results: T[]
+): Array<T | BatchResultLike> {
+  if (results.length === 0) return results;
+  const filled: Array<T | BatchResultLike> = [...results];
+  const seen = new Set(results.map(r => String(r?.itemId || '')));
+  for (const item of items) {
+    const id = String(item?.id || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    filled.push({
+      itemId: id,
+      requirement: String(item?.requirement || ''),
+      compliance: '不符合',
+      conclusion: buildUnimplementedConclusion(item?.assetName),
+      keyEvidencePoints: [],
+      attachedFiles: [],
+      __unimplementedFallback: true,
+    });
+  }
+  return filled;
+}

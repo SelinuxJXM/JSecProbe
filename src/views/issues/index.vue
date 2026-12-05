@@ -30,6 +30,10 @@
           <span class="pill-num">5</span>
           重大风险隐患
         </div>
+        <div class="phase-pill" @click="goToPhase('report')">
+          <span class="pill-num">6</span>
+          项目报告
+        </div>
       </div>
     </div>
 
@@ -42,9 +46,6 @@
         <el-button type="success" :icon="Download" :loading="exporting" @click="handleExport">
           {{ exporting ? '导出中...' : '导出整改建议' }}
         </el-button>
-        <el-button type="warning" data-guide="report-generate" :icon="Document" @click="handleGenerateReport">
-          生成项目报告
-        </el-button>
       </div>
     </div>
 
@@ -55,7 +56,7 @@
       :tips="[
         '本页自动同步「风险分析」页录入的问题——问题描述、安全域、测评对象、控制点、测评项、风险等级均以那边为准，这里不重复录入。',
         '本页只负责整改跟踪：填写整改建议、整改描述、更新状态；这些改动会即时保存。',
-        '整改建议定稿后点「生成项目报告」，按配置好的章节模板一键输出测评报告。',
+        '整改建议定稿后进入第 6 阶段「项目报告」，按配置好的章节模板一键输出测评报告。',
       ]"
     />
 
@@ -378,7 +379,6 @@
       </template>
     </el-dialog>
 
-    <ReportConfigDialog ref="reportDialogRef" />
     <!-- Phase 4：把项目/标准 ID 传入 AI 组件，用于按标准检索条款上下文（行标/国标均可） -->
     <IssueAiAnalysis
       ref="issueAiAnalysisRef"
@@ -412,7 +412,6 @@ import {
   Opportunity,
 } from '@element-plus/icons-vue';
 import type { Issue, IssueSummary } from '../../../shared/types';
-import ReportConfigDialog from './report-config-dialog.vue';
 import IssueAiAnalysis from './components/issue-ai-analysis.vue';
 import PageHint from '@/components/PageHint/index.vue';
 import { useProjectNav } from '@/composables/useProjectNav';
@@ -421,7 +420,6 @@ const route = useRoute();
 const projectId = computed(() => route.params.id as string);
 const { goToPhase, goBack } = useProjectNav(projectId);
 const project = ref<any>(null);
-const reportDialogRef = ref<InstanceType<typeof ReportConfigDialog> | null>(null);
 const issueAiAnalysisRef = ref<InstanceType<typeof IssueAiAnalysis> | null>(null);
 
 // goToPhase / goBack 由 useProjectNav 提供（问题管理 / 现场核查 / 系统构成三处共用同一实现）
@@ -791,10 +789,6 @@ async function handleExport() {
   } finally {
     exporting.value = false;
   }
-}
-
-async function handleGenerateReport() {
-  reportDialogRef.value?.open(projectId.value, project.value?.name || '');
 }
 
 function handleAiAnalyze(row: Issue) {

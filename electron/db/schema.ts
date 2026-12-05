@@ -327,8 +327,10 @@ export const aiPrompts = sqliteTable('ai_prompts', {
  * 语义键 = 安全域 + 控制点 + 要求文本归一化（标准无关），跨二/三级、换标准都能复用。
  * deviceKey 区分同一条款在不同设备上的不同核查方法（Linux 查 /etc/login.defs，网络设备查设备配置）。
  *
- * checkpoints 为 JSON 数组：['1) 应核查...', '2) 应核查...']，由指导书「测评方法/测评要求」列按编号拆分。
- * interpretation 为「要求解读」列（扩展要求表），是条款含义解释，对 AI 理解极有价值。
+ * checkpoints 为 JSON 数组：['1) 应核查...', '2) 应核查...']，由指导书「检查方法」列按编号拆分。
+ * judgmentCriteria 为「判断标准」列（如「1）2）全部满足则符合……」），注入 AI 辅助符合性判定。
+ * standardType 为「标准类型」列（安全通用要求/安全扩展要求）。
+ * minLevel/maxLevel 为适用等级区间（从指导书文件名/sheet 名解析），AI 召回按项目等级过滤。
  * resultTemplate 为「预期结果/结果记录/现场记录」列，是逐点填空模板。
  */
 export const assessmentCheckpoints = sqliteTable('assessment_checkpoints', {
@@ -338,20 +340,23 @@ export const assessmentCheckpoints = sqliteTable('assessment_checkpoints', {
   domain: text('domain'),
   controlPoint: text('control_point'),
   requirement: text('requirement').notNull(),
-  /** JSON: string[] 逐条测评点 */
+  /** JSON: string[] 逐条测评点（检查方法） */
   checkpoints: text('checkpoints').notNull().default('[]'),
-  /** 要求解读（扩展要求表） */
-  interpretation: text('interpretation'),
+  /** 判断标准（符合性判定规则） */
+  judgmentCriteria: text('judgment_criteria'),
+  /** 标准类型：安全通用要求 / 安全扩展要求 */
+  standardType: text('standard_type'),
+  /** 适用等级下限/上限：2~2=仅二级，3~3=仅三级，2~3=二三级共用，2~4=未标注（通用） */
+  minLevel: integer('min_level').notNull().default(2),
+  maxLevel: integer('max_level').notNull().default(4),
   /** 预期结果/结果记录模板 */
   resultTemplate: text('result_template'),
-  /** 标准条款号（14列模板的 TestItemNumber） */
-  catalogNo: text('catalog_no'),
   /** 来源文件/sheet */
   source: text('source'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({
-  semanticDeviceUnique: uniqueIndex('assessment_checkpoints_semantic_device_unique').on(table.semanticKey, table.deviceKey),
+  semanticDeviceLevelUnique: uniqueIndex('assessment_checkpoints_semantic_level_unique').on(table.semanticKey, table.deviceKey, table.minLevel, table.maxLevel),
   semanticIdx: index('assessment_checkpoints_semantic_idx').on(table.semanticKey),
   controlPointIdx: index('assessment_checkpoints_control_point_idx').on(table.controlPoint),
 }));
@@ -370,6 +375,8 @@ export const systemSettings = sqliteTable('system_settings', {
   standardDataVersion: integer('standard_data_version').notNull().default(1),
   /** 重大风险隐患清单内置种子版本：0=未入驻，>0=已入驻对应版本；用户导入后不回滚 */
   majorRiskSeedVersion: integer('major_risk_seed_version').notNull().default(0),
+  /** 测评点知识库内置种子版本：0=未入驻，>0=已入驻对应版本；用户导入/清空后不回滚 */
+  checkpointSeedVersion: integer('checkpoint_seed_version').notNull().default(0),
   updatedAt: text('updated_at').notNull(),
 });
 
@@ -562,6 +569,10 @@ export const majorRiskAnalysis = sqliteTable('major_risk_analysis', {
   analyzedAt: text('analyzed_at'),
   reviewedAt: text('reviewed_at'),
   source: text('source').notNull().default('manual'),
+  /** 第一阶段 AI 识别结论：matched / unmatched；NULL=尚未识别 */
+  matchStatus: text('match_status'),
+  matchReason: text('match_reason'),
+  matchedAt: text('matched_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({

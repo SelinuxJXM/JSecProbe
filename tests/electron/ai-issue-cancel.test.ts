@@ -61,6 +61,7 @@ vi.mock('../../electron/services/ai-prompt.service', () => ({
   renderTemplate: vi.fn(() => 'rendered-system-prompt'),
   isValidPromptKey: vi.fn(() => true),
   validateTemplate: vi.fn(() => true),
+  withMandatoryRecordRules: vi.fn((_key: string, template: string) => template),
   MAX_PROMPT_LENGTH: 4000,
   BUILTIN_PROMPTS: [],
 }));

@@ -200,6 +200,7 @@ import type { Issue } from '../../../../shared/types';
 import { ElMessage } from 'element-plus';
 import { EditPen } from '@element-plus/icons-vue';
 import { formatDuration } from '@/utils/format';
+import { stripIssueRiskTail } from '../../../../shared/issue-description';
 
 const props = defineProps<{
   getIssueDomainId: (domainName: string) => string;
@@ -326,7 +327,8 @@ async function analyzeIssueDescription(issue: Issue) {
     singleLoadingText.value = singleStepTexts[4];
 
     if (res.success && res.data) {
-      singleResult.value = res.data.content;
+      // 兜底：剥掉 AI 偶尔带出的风险/后果尾巴，问题描述只保留客观现状
+      singleResult.value = stripIssueRiskTail(res.data.content);
     } else if (singleCancelRequested) {
       // 取消不等于失败：静默复位，不弹"分析失败"
     } else {
@@ -462,7 +464,8 @@ async function batchAnalyzeIssueDescriptions(issues: Issue[]) {
     // 逐个回填结果（已完成的部分照常回填，未完成的保持原样）
     for (const result of results) {
       if (result.success && result.description) {
-        emit('applyDescription', result.issueId, result.description);
+        // 兜底：剥掉 AI 偶尔带出的风险/后果尾巴，只回填客观问题描述
+        emit('applyDescription', result.issueId, stripIssueRiskTail(result.description));
       }
     }
   } catch (err: any) {

@@ -136,6 +136,11 @@ describe('故障转移接线反漂移', () => {
     expect(main).toContain('effectiveTimeout(AI_FETCH_TIMEOUT_MS, coolingDown)');
     expect(main).toContain('effectiveTimeout(timeoutMs || 30000, coolingDown)');
   });
+
+  it('三处降权判断都排除上下文超限（请求体问题不是模型故障）', () => {
+    const guarded = (main.match(/isModelConfigError\([^\n]*\)\s*\|\|\s*isContextLengthError\(/g) || []).length;
+    expect(guarded).toBeGreaterThanOrEqual(3);
+  });
 });
 
 describe('isModelConfigError：429 限流不该让模型降权', () => {

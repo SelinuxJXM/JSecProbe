@@ -172,10 +172,13 @@ export function createClipboardHandler(options: ClipboardHandlerOptions) {
   } = options;
 
   /**
-   * 最近一次复制的模式：
-   * - 'cell'：单元格级复制（选中单元格后 Ctrl+C，复制整个单元格内容）→ 粘贴时整体替换单元格
-   * - 'edit'：编辑态复制（光标在输入框内选中文本 Ctrl+C）→ 粘贴时插入光标位置
-   * - null：未知（初始状态/外部复制），按单元格级整体替换处理（与历史行为一致）
+   * 最近一次「本页」复制的模式，仅用于单元格选中态粘贴时的批量填充判定：
+   * - 'cell'：单元格级复制（选中单元格后 Ctrl+C），携带选中格数用于多行拆分
+   * - 'edit'：编辑态复制（光标在输入框内选中文本 Ctrl+C）
+   * - null：未知（初始状态/外部复制）
+   *
+   * 注意：从外部程序复制时本页收不到 Ctrl+C，此状态会残留旧值，因此**绝不**用它
+   * 决定文本框内粘贴是插入还是覆盖；文本框单值粘贴一律放行浏览器默认行为。
    */
   let lastCopyMode: 'cell' | 'edit' | null = null;
 
@@ -224,20 +227,34 @@ export function createClipboardHandler(options: ClipboardHandlerOptions) {
 
     // 优先从HTML解析（Excel复制场景，能正确处理单元格内换行）
     const htmlData = clipboardData.getData('text/html');
-    if (htmlData) {
-      const parsed = parseExcelTableHTML(htmlData);
-      if (parsed && parsed.length > 0) {
-        rows = parsed;
-      }
+    const htmlRows = htmlData ? parseExcelTableHTML(htmlData) : null;
+    if (htmlRows && htmlRows.length > 0) {
+      rows = htmlRows;
+    }
+
+    const pastedText = clipboardData.getData('text');
+
+    /**
+     * 焦点在测评记录文本框里粘贴普通文字时，必须走浏览器默认行为（插入光标位置或替换选区）。
+     *
+     * 历史缺陷：是否放行取决于「本页上一次 Ctrl+C 的模式」lastCopyMode。用户从外部程序
+     * 复制文字时本页不会收到 Ctrl+C，状态残留为 'cell'/'edit'，于是同一操作有时插入、
+     * 有时整段覆盖文本框，甚至把多行文字拆开覆盖后续多行。改为以当前粘贴目标为准：
+     * 只有真正的表格块（Excel 多格 HTML 或带 Tab 的多列文本）才进入下面的批量填充。
+     */
+    const isSpreadsheetBlock = !!htmlRows
+      && (htmlRows.length > 1 || (htmlRows[0]?.length ?? 0) > 1);
+    const target = _event.target as HTMLElement | null;
+    if (target?.tagName === 'TEXTAREA' && !isSpreadsheetBlock && !(pastedText || '').includes('\t')) {
+      return;
     }
 
     // HTML解析失败则回退到纯文本
     if (rows.length === 0) {
-      const pastedText = clipboardData.getData('text');
       if (!pastedText) return;
       // 不含制表符 \t（列分隔符）时的处理：
       // - 多格复制（cell 模式且选中多个单元格，如整列框选）：按换行拆成多行，逐行填充
-      // - 单格复制 / 编辑态 / 外部复制：视为单个单元格内容，整体保留其内部换行
+      // - 单格复制 / 外部复制：视为单个单元格内容，整体保留其内部换行
       if (!pastedText.includes('\t')) {
         if (lastCopyMode === 'cell' && lastCopyCellCount > 1) {
           rows = pastedText
@@ -250,15 +267,6 @@ export function createClipboardHandler(options: ClipboardHandlerOptions) {
       } else {
         rows = parsePlainText(pastedText);
       }
-    }
-
-    // 编辑态粘贴：仅当最近一次复制来自输入框内选中文本（'edit' 模式）且粘贴单个值时，
-    // 才放行浏览器默认行为（插入到光标位置或替换已选中文本）。
-    // 单元格级复制（'cell'）或未知来源（null，如外部复制）粘贴单值时保持整体替换，
-    // 保证"复制单元格→粘贴单元格"的整体替换语义。高度调整与自动保存由 textarea 的 @input 处理。
-    const target = _event.target as HTMLElement | null;
-    if (lastCopyMode === 'edit' && target?.tagName === 'TEXTAREA' && rows.length <= 1 && rows[0]?.length === 1) {
-      return;
     }
 
     // 阻止默认粘贴，改为显式写入目标单元格

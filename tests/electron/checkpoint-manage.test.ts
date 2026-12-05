@@ -19,9 +19,9 @@ const existing = {
   controlPoint: '身份鉴别',
   requirement: 'b) 应具有登录失败处理功能',
   checkpoints: JSON.stringify(['1) 核查是否启用登录失败处理']),
-  interpretation: null,
+  judgmentCriteria: null,
+  standardType: null,
   resultTemplate: null,
-  catalogNo: null,
 };
 
 describe('resolveCheckpointUpdate 编辑决策', () => {
@@ -63,15 +63,18 @@ describe('resolveCheckpointUpdate 编辑决策', () => {
   });
 
   it('字段缺省沿用现有值（null/undefined 语义区分正确）', () => {
-    const d = resolveCheckpointUpdate(existing, { id: 'A', interpretation: '含义说明' });
+    const d = resolveCheckpointUpdate(existing, {
+      id: 'A', judgmentCriteria: '1）全部满足则符合', standardType: '安全通用要求',
+    });
     expect(d.ok).toBe(true);
     if (!d.ok) return;
     expect(d.values.domain).toBe('安全计算环境');
     expect(d.values.deviceKey).toBe('linux');
-    expect(d.values.interpretation).toBe('含义说明');
+    expect(d.values.judgmentCriteria).toBe('1）全部满足则符合');
+    expect(d.values.standardType).toBe('安全通用要求');
     // 显式传空串应置 null（区分于「不传」）
-    const d2 = resolveCheckpointUpdate(existing, { id: 'A', catalogNo: '' });
-    expect(d2.ok && d2.values.catalogNo).toBeNull();
+    const d2 = resolveCheckpointUpdate(existing, { id: 'A', judgmentCriteria: '' });
+    expect(d2.ok && d2.values.judgmentCriteria).toBeNull();
   });
 });
 

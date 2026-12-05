@@ -468,6 +468,11 @@ export interface MajorRiskRow {
   analyzedAt?: string;
   reviewedAt?: string;
   source: 'ai' | 'manual';
+  /** 第一阶段 AI 识别：匹配 / 未匹配；旧数据为空表示尚未跑过识别 */
+  matchStatus?: 'matched' | 'unmatched';
+  /** 第一阶段给出的匹配依据（为什么命中或未命中清单） */
+  matchReason?: string;
+  matchedAt?: string;
 }
 
 export interface MajorRiskSummary {
@@ -478,6 +483,12 @@ export interface MajorRiskSummary {
   nonMajor: number;
   /** 清单条目总数（启用的） */
   catalogCount: number;
+  /** 已跑过第一阶段识别的问题数 */
+  identified: number;
+  /** 第一阶段命中的问题数 */
+  matched: number;
+  /** 第一阶段未命中的问题数 */
+  unmatched: number;
 }
 
 export interface MajorRiskListResult {
@@ -523,6 +534,31 @@ export interface MajorRiskAiParams {
   assetName?: string;
   riskLevel?: string;
   rectificationSuggestion?: string;
+}
+
+/** 第一阶段：AI 识别（与清单匹配）单条/批量结果，不含三要素与最终判定 */
+export interface MajorRiskMatchResult {
+  issueId: string;
+  matched: boolean;
+  /** 命中的清单条目编号；未命中为空 */
+  catalogId: string;
+  catalogTitle: string;
+  /** 匹配依据（60～120 字事实说明） */
+  reason: string;
+  success: boolean;
+  error?: string;
+}
+
+/** 第一阶段识别结果落库：批量、带项目归属校验；重复识别会覆盖旧结果（前端须先确认） */
+export interface MajorRiskApplyMatchPayload {
+  projectId: string;
+  results: Array<{
+    issueId: string;
+    matched: boolean;
+    catalogId?: string;
+    catalogTitle?: string;
+    reason?: string;
+  }>;
 }
 
 /** 批量识别进度推送（ai:batchMajorRiskProgress 事件） */
@@ -1045,6 +1081,7 @@ export interface ApiBridge {
     list: (params: { projectId: string }) => Promise<IpcResponse<MajorRiskListResult>>;
     save: (payload: MajorRiskSavePayload) => Promise<IpcResponse<MajorRiskRow>>;
     clear: (payload: { issueId: string; projectId: string }) => Promise<IpcResponse<void>>;
+    applyMatch: (payload: MajorRiskApplyMatchPayload) => Promise<IpcResponse<{ applied: number; matched: number; unmatched: number }>>;
     exportExcel: (projectId: string) => Promise<IpcResponse<string>>;
     catalogList: () => Promise<IpcResponse<MajorRiskCatalogItem[]>>;
     catalogSave: (item: Partial<MajorRiskCatalogItem> & { id?: string }) => Promise<IpcResponse<MajorRiskCatalogItem>>;
@@ -1157,9 +1194,9 @@ export interface ApiBridge {
     chatStream: (params: { messages: ChatMessageWithAttachments[]; model?: string; temperature?: number; context?: string; requestId: string }) => Promise<IpcResponse<AiChatStreamResult>>;
     onChatChunk: (callback: (data: AiChatStreamChunk) => void) => () => void;
     cancelChat: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    analyzeAssessment: (params: { controlPoint: string; requirement: string; command: string; result: string; screenshots?: string[]; ocrPreprocess?: boolean; standardId?: string; itemId?: string; domain?: string; assetCategory?: string; assetOs?: string }) => Promise<IpcResponse<{ content: string; recalledCount?: number; recalledCheckpoints?: string[] }>>;
+    analyzeAssessment: (params: { controlPoint: string; requirement: string; command: string; result: string; screenshots?: string[]; ocrPreprocess?: boolean; standardId?: string; itemId?: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string; level?: number }) => Promise<IpcResponse<{ content: string; recalledCount?: number; recalledCheckpoints?: string[] }>>;
     cancelSingleAnalysis: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    batchAnalyzeScreenshots: (params: { items: { id: string; controlPoint: string; requirement: string; domain?: string; assetCategory?: string; assetOs?: string }[]; screenshots: string[]; documents?: { name: string; content: string }[]; ocrPreprocess?: boolean }) => Promise<IpcResponse<{ content: string }>>;
+    batchAnalyzeScreenshots: (params: { items: { id: string; controlPoint: string; requirement: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string }[]; screenshots: string[]; documents?: { name: string; content: string }[]; ocrPreprocess?: boolean; level?: number }) => Promise<IpcResponse<{ content: string }>>;
     cancelBatchScreenshots: () => Promise<IpcResponse<{ canceled: boolean }>>;
     analyzeIssue: (params: { issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; projectId?: string; itemId?: string }) => Promise<IpcResponse<{ content: string }>>;
     cancelIssue: () => Promise<IpcResponse<{ canceled: boolean }>>;
@@ -1193,7 +1230,13 @@ export interface ApiBridge {
       rectificationSuggestion?: string;
     }> }) => Promise<IpcResponse<{ results: Array<{ issueId: string; draft?: RiskAiDraft; success: boolean; error?: string }>; canceled?: boolean }>>;
     onBatchRiskProgress: (callback: (data: RiskBatchProgress) => void) => () => void;
-    /** 重大风险隐患：三要素识别（相关性/严重性/高发性 + 最终判定 + 现场记录检索） */
+    /** 重大风险隐患第一阶段：AI 识别问题是否命中清单（不做三要素、不给最终判定） */
+    matchMajorRisk: (params: MajorRiskAiParams) => Promise<IpcResponse<MajorRiskMatchResult>>;
+    batchMatchMajorRisks: (params: { issues: MajorRiskAiParams[] }) => Promise<IpcResponse<{
+      results: MajorRiskMatchResult[];
+      canceled?: boolean;
+    }>>;
+    /** 重大风险隐患第二阶段：对已命中的问题做三要素分析 + 最终判定 */
     analyzeMajorRisk: (params: MajorRiskAiParams) => Promise<IpcResponse<MajorRiskAiDraft>>;
     cancelMajorRiskAnalysis: () => Promise<IpcResponse<{ canceled: boolean }>>;
     batchAnalyzeMajorRisks: (params: { issues: MajorRiskAiParams[] }) => Promise<IpcResponse<{
@@ -1291,8 +1334,8 @@ export interface ApiBridge {
       file: string;
       rows: Array<{
         seq: string; domain: string; controlPoint: string; requirement: string;
-        checkpoints: string[]; interpretation?: string; resultTemplate?: string;
-        catalogNo?: string; deviceKey: string; semanticKey: string;
+        checkpoints: string[]; judgmentCriteria?: string; standardType?: string; resultTemplate?: string;
+        deviceKey: string; semanticKey: string;
         match: 'auto' | 'fuzzy' | 'unmatched'; matchedItemId?: string; matchedRequirement?: string;
         overwrite?: boolean;
       }>;

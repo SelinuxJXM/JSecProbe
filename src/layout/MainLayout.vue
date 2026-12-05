@@ -49,6 +49,10 @@
               <el-icon><SidebarIcon name="major-risk" /></el-icon>
               <template #title>重大风险隐患</template>
             </el-menu-item>
+            <el-menu-item index="/projects/report">
+              <el-icon><SidebarIcon name="report" /></el-icon>
+              <template #title>项目报告</template>
+            </el-menu-item>
           </el-sub-menu>
           
           <el-menu-item index="/ai-assistant">
@@ -510,6 +514,7 @@ const activeMenu = computed(() => {
   if (path.startsWith('/projects/') && /\/risk-analysis(\/|$)/.test(path)) return '/projects/risk-analysis';
   if (path.startsWith('/projects/') && /\/issues(\/|$)/.test(path)) return '/projects/issues';
   if (path.startsWith('/projects/') && /\/major-risk(\/|$)/.test(path)) return '/projects/major-risk';
+  if (path.startsWith('/projects/') && /\/report(\/|$)/.test(path)) return '/projects/report';
   // 项目列表页 / 项目下的系统列表页：都归到「项目首页」这一项
   if (path === '/projects/list' || path === '/projects') return '/projects/list';
   if (path.startsWith('/projects/') && /\/systems(\/|$)/.test(path)) return '/projects/list';
