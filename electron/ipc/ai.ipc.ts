@@ -38,6 +38,7 @@ import {
   withOcrLock,
 } from '../services/ocr.service';
 import { extractTextFromFile } from '../utils/text-extract';
+import { extractEmbeddedImages } from '../utils/doc-image-extract';
 import { aiFetch, isValidProxyMode, parseProxyUrl, syncAiProxyFromDb } from '../services/ai-net.service';
 import { ensureApiUrl } from '../services/ai-url';
 import { encryptSecret, decryptSecret } from '../services/credential.util';
@@ -999,6 +1000,14 @@ async function buildChatMessageContent(msg: { role: string; content: string; att
           text = text.slice(0, MAX_CHAT_DOC_TEXT_LENGTH) + '\n...(内容过长已截断)';
         }
         docBlocks.push(`--- 附件: ${att.name} ---\n${text}\n--- 附件结束 ---`);
+        // docx 内嵌图片落盘后作为多模态图片块发送，避免"文档里贴的图 AI 看不到"
+        const embeddedImages = await extractEmbeddedImages(absPath);
+        for (const imgPath of embeddedImages) {
+          const base64 = await encodeImageToBase64(imgPath);
+          if (base64) {
+            userContent.push({ type: 'image_url', image_url: { url: `data:${imageMimeFromBase64(base64)};base64,${base64}` } });
+          }
+        }
       }
     } catch (err: any) {
       log.error('[ai:chat] 附件处理失败:', att.name, err.message);
@@ -4601,6 +4610,17 @@ export function registerAIHandlers(): void {
               ? text.slice(0, MAX_CHAT_DOC_TEXT_LENGTH) + '\n...(内容过长已截断)'
               : text;
             docBlocks.push(`--- 附件: ${baseName} ---\n${truncated}\n--- 附件结束 ---`);
+            // docx 内嵌图片：落盘后并入本批图片块，复用现有编码/脱敏/多模态发送链路。
+            // 放在文档循环内（imageBlocks 在本批稍后才 push 进 batchUserContent），无需重规划批次。
+            const embeddedImages = await extractEmbeddedImages(absPath);
+            for (const imgPath of embeddedImages) {
+              try {
+                const base64 = privacyMode ? await desensitizeImage(imgPath) : await encodeImageToBase64(imgPath);
+                if (base64) imageBlocks.push({ type: 'image_url', image_url: { url: `data:${imageMimeFromBase64(base64)};base64,${base64}` } });
+              } catch (imgErr: any) {
+                log.warn(`[资产识别] 文档内嵌图片处理失败: ${imgPath}, ${imgErr.message}`);
+              }
+            }
           } catch (err: any) {
             const failMsg = `${baseName}（文档读取失败: ${err.message}）`;
             if (!failedFiles.includes(failMsg)) failedFiles.push(failMsg);
