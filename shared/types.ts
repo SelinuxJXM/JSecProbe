@@ -1360,7 +1360,7 @@ export interface ApiBridge {
     onPullProgress: (callback: (data: { modelName: string; status: string; completed?: number; total?: number }) => void) => () => void;
   };
   document: {
-    extractText: (params: { filePaths: string[] }) => Promise<IpcResponse<Array<{ name: string; content: string; error?: string }>>>;
+    extractText: (params: { filePaths: string[] }) => Promise<IpcResponse<Array<{ name: string; content: string; images?: string[]; error?: string }>>>;
   };
   attachment: {
     save: (params: { name: string; base64Data: string }) => Promise<IpcResponse<{ path: string; name: string; size: number; type: 'image' | 'document' }>>;

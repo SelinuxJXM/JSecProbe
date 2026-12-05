@@ -3,10 +3,11 @@ import * as path from 'path';
 import { wrap } from '../utils/ipc-wrapper';
 import { validateReadablePath } from '../utils/path-resolver';
 import { extractTextFromFile } from '../utils/text-extract';
+import { extractEmbeddedImages } from '../utils/doc-image-extract';
 
 export function registerDocumentHandlers(): void {
   ipcMain.handle('document:extractText', wrap(async (_event, params: { filePaths: string[] }) => {
-    const results: { name: string; content: string; error?: string }[] = [];
+    const results: { name: string; content: string; images?: string[]; error?: string }[] = [];
     for (const filePath of params.filePaths) {
       // 逐文件错误隔离：单个附件失败（旧版 .doc、扫描件、路径失效等）不能
       // 让整批文档一起丢失。此前循环内无 try/catch，只要有一个 .doc 触发
@@ -18,7 +19,10 @@ export function registerDocumentHandlers(): void {
         const resolvedPath = await validateReadablePath(filePath);
         const fileName = path.basename(resolvedPath);
         const content = await extractTextFromFile(resolvedPath);
-        results.push({ name: fileName, content });
+        // docx 内嵌图片落盘到受管目录并回传路径，供前端并入截图链路发给多模态模型。
+        // 抽取失败返回空数组，不影响文字内容。
+        const images = await extractEmbeddedImages(resolvedPath);
+        results.push({ name: fileName, content, images });
       } catch (err: any) {
         results.push({
           name: path.basename(filePath),

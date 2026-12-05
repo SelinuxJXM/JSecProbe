@@ -507,7 +507,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
         }
       }
 
-      // 提取文档文本内容
+      // 提取文档文本内容；docx 内嵌图片一并落盘后并入截图数组，让多模态模型能"看到"图里的证据
       let docTextContent = '';
       if (docFiles.length > 0) {
         try {
@@ -520,6 +520,10 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
                 continue;
               }
               docTextContent += `\n=== 证据文件：${doc.name} ===\n${doc.content}\n`;
+              // docx 内嵌图片：并入截图链路，复用编码/压缩/脱敏/OCR/多模态发送
+              for (const imgPath of (doc.images || [])) {
+                if (!imageFiles.includes(imgPath)) imageFiles.push(imgPath);
+              }
             }
             if (failedDocs.length > 0) {
               ElMessage.warning(`部分文档未能读取，已跳过：${failedDocs.join('；')}`);
@@ -934,6 +938,10 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
               continue;
             }
             docContents.push({ name: doc.name, content: doc.content });
+            // docx 内嵌图片并入截图链路，复用编码/压缩/脱敏/OCR/分批/上下文降级
+            for (const imgPath of (doc.images || [])) {
+              if (!imagePaths.includes(imgPath)) imagePaths.push(imgPath);
+            }
           }
           if (failedDocs.length > 0) {
             ElMessage.warning(`部分文档未能读取，已跳过：${failedDocs.join('；')}`);

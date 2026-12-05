@@ -19,6 +19,13 @@
       </div>
       <div v-else-if="file?.fileType === 'text' || file?.fileType === 'word'" class="preview-text-wrapper">
         <pre class="preview-text-content">{{ textContent }}</pre>
+        <!-- Word 内嵌图片：文字预览只取纯文本，这里把文档里的截图一并列出来，避免"预览看不到图" -->
+        <div v-if="embeddedImages.length > 0" class="preview-embedded-images">
+          <div class="embedded-images-title">文档内嵌图片（{{ embeddedImages.length }} 张）</div>
+          <div class="embedded-images-grid">
+            <img v-for="(src, idx) in embeddedImages" :key="idx" :src="src" :alt="`内嵌图片 ${idx + 1}`" class="embedded-image" />
+          </div>
+        </div>
       </div>
       <div v-else class="preview-unsupported">
         <p>不支持的文件格式</p>
@@ -56,6 +63,7 @@ const fileSrc = ref('');
 const loading = ref(false);
 const error = ref('');
 const textContent = ref('');
+const embeddedImages = ref<string[]>([]);
 
 // 获取文件类型
 function getFileType(filePath: string): string {
@@ -73,6 +81,7 @@ async function openFilePreview(fileInfo: FileInfo) {
   fileSrc.value = '';
   error.value = '';
   textContent.value = '';
+  embeddedImages.value = [];
   loading.value = true;
 
   if (fileInfo.fileType === 'text') {
@@ -103,6 +112,26 @@ async function openFilePreview(fileInfo: FileInfo) {
       error.value = err.message || '无法读取Word文档';
     } finally {
       loading.value = false;
+    }
+    // 内嵌图片单独取：与文字预览解耦，图片抽取失败也不影响正文展示。
+    // 复用 document:extractText 的抽取结果（落盘到受管目录），再走截图 base64 链路显示。
+    if (fileInfo.fileType === 'word' && fileInfo.path.toLowerCase().endsWith('.docx')) {
+      const requestedPath = fileInfo.path;
+      try {
+        const docRes = await window.api.document.extractText({ filePaths: [requestedPath] });
+        const paths = docRes.success && docRes.data ? (docRes.data[0]?.images || []) : [];
+        const srcs: string[] = [];
+        for (const imgPath of paths) {
+          try {
+            const b64Res = await window.api.screenshot.getBase64({ filePath: imgPath });
+            if (b64Res.success && b64Res.data?.base64) {
+              srcs.push(`data:${b64Res.data.mimeType || 'image/png'};base64,${b64Res.data.base64}`);
+            }
+          } catch { /* 单张失败不影响其余 */ }
+        }
+        // 竞态守卫：加载期间用户可能已切换到别的文件，旧结果不能覆盖新预览
+        if (props.file?.path === requestedPath) embeddedImages.value = srcs;
+      } catch { /* 抽取失败静默降级：正文仍可预览 */ }
     }
     return;
   }
@@ -249,5 +278,30 @@ defineExpose({
   white-space: pre-wrap;
   word-break: break-all;
   text-align: left;
+}
+
+.preview-embedded-images {
+  padding: 0 20px 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.embedded-images-title {
+  color: #9CA3AF;
+  font-size: 12px;
+  padding: 12px 0 8px;
+}
+
+.embedded-images-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.embedded-image {
+  max-width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.06);
 }
 </style>

@@ -438,7 +438,7 @@ const api = {
     },
   },
   document: {
-    extractText: ipc<Array<{ name: string; content: string; error?: string }>>('document:extractText'),
+    extractText: ipc<Array<{ name: string; content: string; images?: string[]; error?: string }>>('document:extractText'),
   },
   attachment: {
     save: ipc<IpcResponse<{ path: string; name: string; size: number; type: 'image' | 'document' }>>('attachment:save'),
