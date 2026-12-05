@@ -232,7 +232,7 @@ import ProjectExportDialog from './components/ProjectExportDialog.vue';
 import type { ExportPayload, ExportProjectOption } from './components/ProjectExportDialog.vue';
 import ProjectImportDialog from './components/ProjectImportDialog.vue';
 import type { ArchivePreview } from './components/ProjectImportDialog.vue';
-import ReportConfigDialog from '@/views/issues/report-config-dialog.vue';
+import ReportConfigDialog from '@/views/report/report-config-dialog.vue';
 
 /**
  * 项目分组列表页。

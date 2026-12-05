@@ -4,7 +4,7 @@
  * 放在 shared 下、不依赖 electron / db，便于单测直接覆盖。
  * 与 risk-level.ts 同构：召回只挑候选，最终判定交给 AI 并约束不得编造清单编号。
  */
-import type { MajorRiskAiDraft, MajorRiskCatalogItem, MajorRiskVerdict } from './types';
+import type { MajorRiskAiDraft, MajorRiskCatalogItem, MajorRiskMatchResult, MajorRiskVerdict } from './types';
 
 /** 供召回用的精简问题入参 */
 export interface RecallIssue {
@@ -235,4 +235,68 @@ export function parseMajorRiskDraft(content: string, allowedCodes?: string[]): M
 /** 草稿是否为解析失败后的空结果（供前端提示重试，避免误当 pending） */
 export function isMajorRiskDraftParseFailed(draft: MajorRiskAiDraft): boolean {
   return !!(draft as any).__parseFailed;
+}
+
+/**
+ * 第一阶段（AI 识别）结果解析：只认 matched / catalogId / catalogTitle / reason。
+ * 与三要素草稿严格分离——识别阶段不得产生 verdict，避免绕过第二阶段直接下结论。
+ *
+ * 命中必须有可核验的清单编号：白名单校验失败时收敛为未匹配，防止模型编造编号
+ * 使问题进入第二阶段的"已命中"列表。
+ *
+ * @param allowedCodes 本次召回候选的编号白名单（code 或 id）；空数组表示零候选
+ */
+export function parseMajorRiskMatchResult(
+  content: string,
+  issueId: string,
+  allowedCodes: string[],
+): MajorRiskMatchResult {
+  const raw = String(content || '').trim();
+  let obj: Record<string, any> = {};
+  let parseFailed = false;
+  try {
+    obj = extractJsonObj(raw, '重大风险隐患识别');
+  } catch {
+    parseFailed = true;
+    obj = {};
+  }
+  const pick = (v: unknown, max = 500): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const rawMatched = obj.matched === true || String(obj.matched || '').toLowerCase() === 'true';
+  const rawCatalogId = pick(obj.catalogId, 100);
+  const allowed = new Set((allowedCodes || []).map(c => String(c).trim().toLowerCase()));
+  const catalogId = allowed.has(rawCatalogId.trim().toLowerCase()) ? rawCatalogId : '';
+  // 模型给了 matched=true 但编号不在候选里：不能凭一句理由就认定命中，收敛为未匹配并留痕
+  const matched = rawMatched && !!catalogId;
+  const result: MajorRiskMatchResult = {
+    issueId,
+    matched,
+    catalogId: matched ? catalogId : '',
+    catalogTitle: matched ? pick(obj.catalogTitle, 300) : '',
+    reason: pick(obj.reason, 1200),
+    success: true,
+  };
+  if (rawMatched && !catalogId) {
+    result.reason = `AI 给出的清单编号不在本次召回候选中，已按未匹配处理。${result.reason || ''}`.slice(0, 1200);
+  }
+  if (parseFailed) {
+    try {
+      Object.defineProperty(result, '__parseFailed', { value: true, enumerable: false });
+    } catch { /* 标记失败不影响主流程 */ }
+  }
+  return result;
+}
+
+/** 第一阶段解析失败标记（解析失败时 matched=false，需提示重试而不是当作正常未命中） */
+export function isMajorRiskMatchParseFailed(result: MajorRiskMatchResult): boolean {
+  return !!(result as any).__parseFailed;
+}
+
+/**
+ * 提示词给模型看的是清单编号（code），落库校验用的是条目 id。
+ * 两类写法都要能解析为稳定的条目 id，否则合法命中会被误判成编造编号。
+ */
+export function resolveCatalogItemId(candidates: MajorRiskCatalogItem[], catalogId: string): string {
+  if (!catalogId) return '';
+  const hit = candidates.find(c => c.id === catalogId || (!!c.code && c.code === catalogId));
+  return hit ? hit.id : '';
 }

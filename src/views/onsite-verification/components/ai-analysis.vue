@@ -306,6 +306,8 @@ const props = defineProps<{
   standardId?: string;
   domainId?: string;
   currentItemId?: string;
+  /** 项目等保等级，按适用等级召回测评点 */
+  level?: number;
 }>();
 
 import { useAiAnalysis, BATCH_CHUNK_SIZE } from '../composables/useAiAnalysis';
@@ -352,6 +354,7 @@ const {
   standardId: props.standardId,
   domainId: props.domainId,
   currentItemId: props.currentItemId,
+  level: props.level,
 });
 
 // 合规标签样式：与「应用 AI 结果」共用同一个解析函数，避免写入值与显示样式两套口径。

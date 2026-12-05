@@ -85,6 +85,34 @@
       "when": 1795159618671,
       "tag": "0011_project_topology",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "5",
+      "when": 1796434430000,
+      "tag": "0012_major_risk_match",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "5",
+      "when": 1796442772000,
+      "tag": "0013_checkpoint_judgment_standard_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "5",
+      "when": 1796443752023,
+      "tag": "0014_checkpoint_level",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "5",
+      "when": 1796448368895,
+      "tag": "0015_checkpoint_seed_version",
+      "breakpoints": true
     }
   ]
 }

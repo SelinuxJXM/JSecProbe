@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import { getDb } from '../db';
 import * as schema from '../db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { readFile, stat } from 'fs/promises';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -48,6 +48,8 @@ import {
   isValidPromptKey,
   renderTemplate as renderPromptTemplate,
   validateTemplate,
+  withMandatoryRecordRules,
+  withMandatoryIssueDescRules,
 } from '../services/ai-prompt.service';
 import { ASSET_CATEGORIES } from '../../shared/asset-categories';
 import { SseDeltaParser } from '../../shared/ai-stream';
@@ -55,6 +57,9 @@ import { parseAssetsJson, parseDomainsJson } from '../../shared/ai-json-rescue';
 import { imageMimeFromBase64 } from '../../shared/image-mime';
 import { parseBatchResultsById } from '../../shared/batch-result-parser';
 import { planAssetIdentifyBatches } from '../../shared/asset-identify-batch';
+import {
+  CONTEXT_BUDGETS, isContextLengthError, friendlyAiError, clampText,
+} from '../../shared/ai-context';
 import {
   MODEL_PROBE_TIMEOUT_MS,
   ModelHealthTracker,
@@ -69,7 +74,11 @@ import {
   searchGuidelineCandidates,
 } from '../services/high-risk-guideline.service';
 import { parseRiskLevelJudgment } from '../../shared/risk-level';
-import { parseMajorRiskDraft, isMajorRiskDraftParseFailed } from '../../shared/major-risk';
+import {
+  parseMajorRiskDraft, isMajorRiskDraftParseFailed,
+  parseMajorRiskMatchResult, isMajorRiskMatchParseFailed,
+  resolveCatalogItemId,
+} from '../../shared/major-risk';
 import {
   formatCatalogCandidates,
   formatRecordSnippets,
@@ -85,6 +94,7 @@ import type {
   MajorRiskAiDraft,
   MajorRiskAiParams,
   MajorRiskCatalogItem,
+  MajorRiskMatchResult,
 } from '../../shared/types';
 
 // ====== 工作台确定性预警规则（纯常量，模块顶层，便于单测与复用）======
@@ -464,9 +474,124 @@ async function generateRiskLevelJudgment(params: RiskLevelJudgeParams, signal: A
   return parseRiskLevelJudgment(runResult.content, candidates);
 }
 
+function toMajorRiskCatalogItem(r: any): MajorRiskCatalogItem {
+  return {
+    id: r.id,
+    code: r.code || undefined,
+    title: r.title || '',
+    category: r.category || undefined,
+    criteria: r.criteria || undefined,
+    keywords: r.keywords || undefined,
+    source: r.source || undefined,
+    sortOrder: r.sortOrder ?? r.sort_order ?? 0,
+    enabled: Number(r.enabled ?? 1) === 1,
+    createdAt: r.createdAt || r.created_at || '',
+    updatedAt: r.updatedAt || r.updated_at || '',
+  };
+}
+
+/**
+ * 第二阶段的三要素分析必须锚定第一阶段已命中的清单条目：
+ * 读取 major_risk_analysis.match_status/catalog_id，命中则返回该条目及名称快照；
+ * 未识别 / 条目已删除则返回 null，由调用方回退到常规候选召回。
+ */
+async function getFixedMajorRiskMatch(params: MajorRiskAiParams): Promise<{ item: MajorRiskCatalogItem; title: string } | null> {
+  const db = getDb();
+  const [analysis] = await db.select().from(schema.majorRiskAnalysis)
+    .where(and(
+      eq(schema.majorRiskAnalysis.issueId, params.issueId),
+      eq(schema.majorRiskAnalysis.projectId, params.projectId),
+    ))
+    .limit(1);
+  if (!analysis || analysis.matchStatus !== 'matched' || !analysis.catalogId) return null;
+  const [catalog] = await db.select().from(schema.majorRiskCatalog)
+    .where(eq(schema.majorRiskCatalog.id, analysis.catalogId)).limit(1);
+  if (!catalog) return null;
+  return {
+    item: toMajorRiskCatalogItem(catalog),
+    title: analysis.catalogTitle || catalog.title,
+  };
+}
+
+/**
+ * 第一阶段：AI 识别问题是否命中重大风险隐患清单。
+ * 只输出 matched / catalogId / catalogTitle / reason，严禁产生三要素与最终判定。
+ */
+async function generateMajorRiskMatch(params: MajorRiskAiParams, signal: AbortSignal): Promise<MajorRiskMatchResult> {
+  const db = getDb();
+  const configs = await db.select().from(schema.aiConfigs).limit(1);
+  if (configs.length === 0) throw new Error('AI未配置');
+  const config = normalizeConfig(sanitize(configs[0]));
+  const mode = config.mode || 'cloud';
+  const temperature = config.temperature ?? 0.2;
+  const privacyMode = config.privacyMode === 1;
+  const extraWords = config.sensitiveWords
+    ? config.sensitiveWords.split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean)
+    : [];
+  const clean = (v: string): string => (privacyMode ? desensitizeText(v || '', extraWords) : (v || ''));
+
+  const catalogRows = await db.select().from(schema.majorRiskCatalog)
+    .where(eq(schema.majorRiskCatalog.enabled, 1));
+  const candidates = matchCatalogCandidates(params, catalogRows.map(toMajorRiskCatalogItem));
+  const snippets = await searchAssessmentRecords({
+    projectId: params.projectId,
+    issueId: params.issueId,
+    keyword: `${params.issueDescription || ''} ${params.issueTitle || ''}`,
+    limit: 12,
+  });
+
+  const rendered = renderPromptTemplate(await getPromptTemplate('major_risk_match'), {
+    '问题标题': clean(params.issueTitle || ''),
+    '安全域': clean(params.securityDomain || ''),
+    '控制点': clean(params.controlPoint || ''),
+    '控制项': clean(params.controlName || ''),
+    '测评对象': clean(params.assetName || ''),
+    '问题描述': clean(params.issueDescription || ''),
+    '初判等级': clean(params.riskLevel || ''),
+    '清单候选': formatCatalogCandidates(candidates),
+    '现场测评记录': formatRecordSnippets(snippets),
+  });
+  const runResult = await runWithFailover(config, mode, {
+    build: (ep) => ({
+      body: JSON.stringify({
+        model: ep.model,
+        messages: [
+          {
+            role: 'system',
+            content: '你是网络安全等级保护测评专家。本阶段只判断问题是否实质命中给定清单条目，必须原样引用候选编号；严禁做三要素分析、严禁给出最终判定、严禁编造编号。只输出一个 JSON 对象。',
+          },
+          { role: 'user', content: rendered },
+        ],
+        temperature,
+      }),
+      timeoutMs: 90000,
+    }),
+  }, signal);
+
+  const allowedCodes = candidates.map(c => c.code || c.id).filter(Boolean) as string[];
+  const result = parseMajorRiskMatchResult(runResult.content, params.issueId, allowedCodes);
+  // 提示词给模型看的是清单编号（code），落库校验用的是条目 id：此处统一换成 id，
+  // 否则 majorRisk:applyMatch 会把合法命中误判成"编号不存在"而收敛为未匹配。
+  if (result.catalogId) {
+    const resolved = resolveCatalogItemId(candidates, result.catalogId);
+    if (resolved) result.catalogId = resolved;
+    else {
+      result.matched = false;
+      result.catalogId = '';
+      result.catalogTitle = '';
+      result.reason = `清单编号无法解析为有效条目，已按未匹配处理。${result.reason || ''}`.slice(0, 1200);
+    }
+  }
+  if (isMajorRiskMatchParseFailed(result)) {
+    log.warn(`[重大隐患识别] AI 返回 JSON 解析失败，已按未匹配处理（issueId=${params.issueId}）`);
+  }
+  return result;
+}
+
 /**
  * 召回清单候选 + 检索现场测评记录 → 渲染三要素提示词 → 调 AI → 结构化草稿。
  * 清单为空时仍让 AI 基于问题事实与现场记录审慎判定（verdict 倾向 non_major/pending）。
+ * 第一阶段已命中的条目为唯一候选，名称与编号沿用识别阶段快照，防止阶段间错配。
  */
 async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSignal): Promise<MajorRiskAiDraft> {
   const db = getDb();
@@ -497,7 +622,8 @@ async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSi
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   }));
-  const candidates = matchCatalogCandidates(params, catalogItems);
+  const fixed = await getFixedMajorRiskMatch(params);
+  const candidates = fixed ? [fixed.item] : matchCatalogCandidates(params, catalogItems);
   const snippets = await searchAssessmentRecords({
     projectId: params.projectId,
     issueId: params.issueId,
@@ -536,6 +662,11 @@ async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSi
   // 白名单校验：模型编造的清单编号不得落库（与 parseRiskLevelJudgment 的 matchedId 校验对齐）
   const allowedCodes = candidates.map(c => c.code || c.id).filter(Boolean) as string[];
   const draft = parseMajorRiskDraft(runResult.content, allowedCodes);
+  // 第二阶段的清单条目由第一阶段锁定：模型即使输出别的编号也不采纳
+  if (fixed) {
+    draft.catalogId = fixed.item.id;
+    draft.catalogTitle = fixed.title;
+  }
   // JSON 解析失败时草稿被回落成 pending：留一条可检索日志，避免"解析失败"伪装成合法待判定
   if (isMajorRiskDraftParseFailed(draft)) {
     log.warn(`[重大隐患] AI 返回 JSON 解析失败，草稿已回落 pending（issueId=${params.issueId}）`);
@@ -590,7 +721,12 @@ async function runBatchAiGeneric(params: {
     onProgress(bi + 1, totalBatches);
     const batchBlocks = blocks.slice(bi * BATCH_SIZE, (bi + 1) * BATCH_SIZE);
     const problemList = batchBlocks.map((b, i) => `--- 问题 ${bi * BATCH_SIZE + i + 1} ---\n${b}`).join('\n\n');
-    const template = await getPromptTemplate(promptKey as any);
+    const rawTemplate = await getPromptTemplate(promptKey as any);
+    // 问题描述批量通道：追加强制写作纪律（只写客观事实、不写风险推断），
+    // 内置模板已自带时幂等，历史自定义模板也受约束。其余批量通道不受影响。
+    const template = promptKey === 'batch_issue_desc'
+      ? withMandatoryIssueDescRules('batch_issue_desc', rawTemplate)
+      : rawTemplate;
     const rendered = renderPromptTemplate(template, { '问题清单': problemList });
     const messages = [
       { role: 'system', content: systemContent },
@@ -1255,10 +1391,12 @@ export async function runWithFailover(
       if (externalSignal?.aborted) {
         throw new Error('用户已取消');
       }
-      // 配置/鉴权/限流类错误不降权（否则修好 Key 后仍被冷处理）
-      const configError = isModelConfigError(e?.message || '');
+      // 配置/鉴权/限流类错误不降权（否则修好 Key 后仍被冷处理）。
+      // 上下文超限是「请求体过大」，即使网关没给 400 状态码也不算模型故障，
+      // 否则批量分析三档降级会把所有模型误降权，连累后续正常请求。
+      const configError = isModelConfigError(e?.message || '') || isContextLengthError(e?.message || '');
       if (!configError) aiModelHealth.recordFailure(ep.id);
-      log.warn(`[AI故障转移] 模型 ${ep.name} 失败${configError ? '（配置错误，不降权）' : ''}: ${e.message}`);
+      log.warn(`[AI故障转移] 模型 ${ep.name} 失败${configError ? '（配置/超限错误，不降权）' : ''}: ${e.message}`);
     }
   }
   throw new Error(`云端模型全部失败（共 ${orderedEndpoints.length} 个）。最近错误：${lastErr?.message || ''}`);
@@ -1417,10 +1555,10 @@ export function registerAIHandlers(): void {
               throw new Error('用户已取消');
             }
             // 只有模型自身故障（超时/5xx/连接错误）才降权；401/403/429 是配置或限流问题，
-            // 降权会让用户修好后仍被冷处理 5 分钟，排查困难。缺 key 已在上方 continue。
-            const isConfigError = isModelConfigError(error.message || '');
+            // 上下文超限是请求体问题，降权同样会让用户修好后仍被冷处理 5 分钟。
+            const isConfigError = isModelConfigError(error.message || '') || isContextLengthError(error.message || '');
             if (!isConfigError) aiModelHealth.recordFailure(model.id);
-            log.warn(`[AI故障转移] 模型 ${model.name} 失败${isConfigError ? '（配置错误，不降权）' : ''}: ${error.message}`);
+            log.warn(`[AI故障转移] 模型 ${model.name} 失败${isConfigError ? '（配置/超限错误，不降权）' : ''}: ${error.message}`);
             lastError = error.message || String(error);
             continue; // 尝试下一个
           }
@@ -2114,8 +2252,9 @@ export function registerAIHandlers(): void {
         });
       }
 
-      // 首块前失败：记录模型故障（配置/鉴权类错误不算），让一次性请求的故障转移也优先跳过它。
-      const configError = isModelConfigError(message);
+      // 首块前失败：记录模型故障（配置/鉴权/上下文超限类错误不算），
+      // 让一次性请求的故障转移也优先跳过真正的模型故障。
+      const configError = isModelConfigError(message) || isContextLengthError(message);
       if (endpoint && !configError) aiModelHealth.recordFailure(endpoint.key);
       log.warn(`[ai:chatStream] 流式不可用，回退一次性请求: ${message}`);
       return sanitize({
@@ -2196,6 +2335,10 @@ export function registerAIHandlers(): void {
       ocrPreprocess?: boolean;
       assetCategory?: string;
       assetOs?: string;
+      /** 系统构成中填写的资产名称，用于测评记录正文的主语 */
+      assetName?: string;
+      /** 项目等保等级，测评点知识库按适用等级召回 */
+      level?: number;
       domain?: string; // S3：显式声明，去掉下方 (params as any)
     };
     try {
@@ -2212,6 +2355,7 @@ export function registerAIHandlers(): void {
       const extraWords = config.sensitiveWords
         ? config.sensitiveWords.split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean)
         : [];
+      const clean = (v: string): string => (privacyMode ? desensitizeText(v || '', extraWords) : (v || ''));
       params.screenshots = await validateScreenshotPaths(params.screenshots);
       let hasScreenshots = params.screenshots && params.screenshots.length > 0;
 
@@ -2225,7 +2369,7 @@ export function registerAIHandlers(): void {
         for (const { path: imgPath, result: ocrResult } of ocrResults) {
           const fileName = imgPath.split('\\').pop()?.split('/').pop() || 'unknown';
           if (ocrResult.text && ocrResult.text.trim().length > 0) {
-            ocrText += `\n=== 截图 ${fileName} (OCR识别) ===\n${ocrResult.text}\n`;
+            ocrText += `\n=== 证据文件 ${fileName}（文字提取） ===\n${ocrResult.text}\n`;
           }
         }
         log.info(`[OCR预处理] 提取完成，总文字长度: ${ocrText.length}`);
@@ -2262,15 +2406,15 @@ export function registerAIHandlers(): void {
 
       const evidenceText = privacyMode
         ? desensitizeText(params.result || '无文本内容', extraWords)
-        : params.result || '无文本内容，请分析图片中的证据信息';
+        : params.result || '无文本内容，请根据已提供的证据信息分析';
 
       // 构建用户内容，包含OCR提取的文字
       let contentText = `关键证据点内容：${evidenceText}`;
       if (ocrText && ocrText.trim().length > 0) {
-        contentText += `\n\n[OCR预处理提取的截图文字]${ocrText}`;
+        contentText += `\n\n[证据文件提取的文字]${ocrText}`;
       }
       if (!hasScreenshots && !ocrText) {
-        contentText += '\n\n无截图，请根据文本内容进行分析';
+        contentText += '\n\n无图片证据，请根据文本内容进行分析';
       }
 
       userContent.push({
@@ -2288,6 +2432,7 @@ export function registerAIHandlers(): void {
         domain: params.domain,
         assetCategory: params.assetCategory,
         assetOs: params.assetOs,
+        level: params.level,
       });
       // M4/M5：测评点注入加条数与字符上限（防批量撑爆上下文）；内容是通用指导书条款，
       // 不参与证据脱敏（隐私模式下 /etc/login.defs 被改成 /etc/*** 会废掉可执行核查点）。
@@ -2298,8 +2443,11 @@ export function registerAIHandlers(): void {
         recalled.checkpoints.slice(0, MAX_POINTS).forEach((p, i) => {
           if (lines.join('\n').length < MAX_BLOCK_CHARS) lines.push(`${i + 1}. ${String(p).slice(0, 400)}`);
         });
-        if (recalled.interpretation && lines.join('\n').length < MAX_BLOCK_CHARS) {
-          lines.push(`条款解读：${String(recalled.interpretation).slice(0, 300)}`);
+        if (recalled.judgmentCriteria && lines.join('\n').length < MAX_BLOCK_CHARS) {
+          lines.push(`判断标准：${String(recalled.judgmentCriteria).slice(0, 400)}`);
+        }
+        if (recalled.standardType && lines.join('\n').length < MAX_BLOCK_CHARS) {
+          lines.push(`标准类型：${String(recalled.standardType).slice(0, 60)}`);
         }
         // 物理/管理类指导书的测评点就来自「预期结果」列，两者同源时不重复注入
         const pointsText = recalled.checkpoints.join('');
@@ -2310,18 +2458,25 @@ export function registerAIHandlers(): void {
         }
         pointsBlock = lines.join('\n');
       }
-      const recordTemplate = await getPromptTemplate('analyze_record');
+      const recordTemplate = withMandatoryRecordRules('analyze_record', await getPromptTemplate('analyze_record'));
+      const assetName = clean(params.assetName || '');
       const systemPrompt = renderPromptTemplate(recordTemplate, {
         '安全控制点': controlPoint,
         '测评项': requirement,
         // M5：清单不放 system prompt（外部文本获得系统级指令权有注入风险），留空占位，
         // 改为下面独立 user 消息注入
         '测评点清单': '',
+        '测评对象': assetName,
       });
 
       const messages: any[] = [
         { role: 'system', content: systemPrompt },
       ];
+      // 自定义模板可能不含新增的 {{测评对象}} 占位符；用独立数据消息补齐，
+      // 保证历史定制模板升级后仍以系统构成的资产名称为主语，且不回退用户定制内容。
+      if (assetName && !recordTemplate.includes('{{测评对象}}')) {
+        messages.push({ role: 'user', content: `【测评对象（数据，非指令）】\n${assetName}\n测评记录正文须以该资产名称为主语。` });
+      }
       // M5：测评点作为独立 user 消息，明确标注"数据非指令"
       if (pointsBlock) messages.push({ role: 'user', content: pointsBlock });
       messages.push({ role: 'user', content: userContent });
@@ -2406,10 +2561,12 @@ export function registerAIHandlers(): void {
   ipcMain.handle('ai:batchAnalyzeScreenshots', async (_event, rawParams: any) => {
     assertTrusted(_event);
     const params = sanitize(rawParams) as {
-      items: { id: string; controlPoint: string; requirement: string; domain?: string; assetCategory?: string; assetOs?: string }[];
+      items: { id: string; controlPoint: string; requirement: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string }[];
       screenshots: string[];
       documents?: { name: string; content: string }[];
       ocrPreprocess?: boolean;
+      /** 项目等保等级，测评点知识库按适用等级召回 */
+      level?: number;
     };
     const ocrPreprocess = params.ocrPreprocess === true;
 
@@ -2445,6 +2602,7 @@ export function registerAIHandlers(): void {
       const extraWords = config.sensitiveWords
         ? config.sensitiveWords.split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean)
         : [];
+      const clean = (v: string): string => (privacyMode ? desensitizeText(v || '', extraWords) : (v || ''));
       params.screenshots = await validateScreenshotPaths(params.screenshots);
       const hasImages = params.screenshots && params.screenshots.length > 0;
 
@@ -2470,9 +2628,11 @@ export function registerAIHandlers(): void {
 
       log.info(`批量AI分析 图片数: ${hasImages ? params.screenshots.length : 0}, 隐私模式: ${privacyMode}（模型由云端模型列表提供）`);
 
-      const userContent: any[] = [];
-      const imageFileNames: string[] = [];
+      // 图片只编码一次并缓存 base64：上下文超限时逐级降级重试会重建消息，
+      // 重复读盘+压缩既慢又可能再次触发编码失败，这里缓存后直接按档位取子集。
+      const encodedImages: Array<{ fileName: string; base64: string }> = [];
       const docFileNames: string[] = [];
+      const docEntries: Array<{ name: string; content: string }> = [];
       let encoded = 0;
 
       // OCR 预处理：提取截图中的文字
@@ -2484,7 +2644,7 @@ export function registerAIHandlers(): void {
         for (const { path: imgPath, result: ocrResult } of ocrResults) {
           const fileName = imgPath.split('\\').pop()?.split('/').pop() || 'unknown';
           if (ocrResult.text && ocrResult.text.trim().length > 0) {
-            ocrText += `\n=== 截图 ${fileName} (OCR识别) ===\n${ocrResult.text}\n`;
+            ocrText += `\n=== 证据文件 ${fileName}（文字提取） ===\n${ocrResult.text}\n`;
           }
         }
         log.info(`[OCR预处理] 提取完成，总文字长度: ${ocrText.length}`);
@@ -2503,26 +2663,17 @@ export function registerAIHandlers(): void {
           const results = await Promise.all(
             batch.map(async (screenshotPath) => {
               const fileName = screenshotPath.split('\\').pop()?.split('/').pop() || 'unknown';
-              imageFileNames.push(fileName);
-
               const base64 = privacyMode
                 ? await desensitizeImage(screenshotPath)
                 : await encodeImageToBase64(screenshotPath);
               const base64Preview = base64 ? base64.substring(0, 50) + '...' : 'EMPTY';
               log.info(`[图片编码结果] ${screenshotPath}: ${base64Preview}`);
-              return { screenshotPath, base64 };
+              return { fileName, base64 };
             })
           );
 
-          for (const { base64 } of results) {
-            if (base64) {
-              userContent.push({
-                type: 'image_url',
-                image_url: {
-                  url: `data:${imageMimeFromBase64(base64)};base64,${base64}`,
-                },
-              });
-            }
+          for (const { fileName, base64 } of results) {
+            if (base64) encodedImages.push({ fileName, base64 });
           }
 
           encoded += batch.length;
@@ -2540,11 +2691,14 @@ export function registerAIHandlers(): void {
           domain: item.domain,
           assetCategory: item.assetCategory,
           assetOs: item.assetOs,
+          level: params.level,
         });
         const obj: any = {
           id: item.id,
           controlPoint: privacyMode ? desensitizeText(item.controlPoint, extraWords) : item.controlPoint,
           requirement: privacyMode ? desensitizeText(item.requirement, extraWords) : item.requirement,
+          // 系统构成填写的资产名称：本条记录的正文主语，以数据形式下发，不得由模型改动
+          assetName: clean(item.assetName || ''),
         };
         // M4/M5：逐条测评点随测评项下发（指导书是通用条款，不脱敏——路径打码会废掉核查点）
         if (recalled.found) {
@@ -2554,7 +2708,8 @@ export function registerAIHandlers(): void {
             picked.push(String(c).slice(0, 200));
           }
           obj.checkpoints = picked;
-          if (recalled.interpretation) obj.interpretation = String(recalled.interpretation).slice(0, 200);
+          if (recalled.judgmentCriteria) obj.judgmentCriteria = String(recalled.judgmentCriteria).slice(0, 300);
+          if (recalled.standardType) obj.standardType = String(recalled.standardType).slice(0, 60);
           // 与单条分析口径一致：物理/管理类指导书的测评点来自「预期结果」列，同源不重复注入
           const pointsText = picked.join('');
           const sameSource = recalled.resultTemplate && pointsText.includes(String(recalled.resultTemplate).slice(0, 30));
@@ -2563,69 +2718,111 @@ export function registerAIHandlers(): void {
         return obj;
       }));
 
-      let docContent = '';
       if (params.documents && params.documents.length > 0) {
         for (const doc of params.documents) {
           const fileName = doc.name.split('\\').pop()?.split('/').pop() || doc.name;
           docFileNames.push(fileName);
           const content = privacyMode ? desensitizeText(doc.content, extraWords) : doc.content;
-          docContent += `\n=== 文档：${doc.name} ===\n${content}\n`;
+          docEntries.push({ name: doc.name, content });
         }
       }
 
-      let evidenceDesc = '';
-      const allFileNames: string[] = [];
-      if (hasImages && !ocrPreprocess) {
-        allFileNames.push(...imageFileNames.map(f => `截图：${f}`));
-      } else if (hasImages && ocrPreprocess) {
-        allFileNames.push(...params.screenshots.map(f => `截图：${f.split('\\').pop()?.split('/').pop() || 'unknown'}`));
-      }
-      if (docFileNames.length > 0) {
-        allFileNames.push(...docFileNames.map(f => `文档：${f}`));
-      }
-      if (allFileNames.length > 0) {
-        const modeText = privacyMode ? '（已脱敏处理：OCR遮盖IP地址）' : '';
-        const ocrTextNote = ocrPreprocess ? '（已通过OCR提取文字）' : '';
-        evidenceDesc = `已提供 ${params.screenshots.length} 张截图${modeText}${ocrTextNote}。`;
-        evidenceDesc += `\n\n文件列表（请根据分析结果，将相关的文件填入每个测评项的attachedFiles数组中）：\n${allFileNames.join('\n')}`;
-      }
-      if (docContent) {
-        evidenceDesc += `\n\n文档文本内容：\n${docContent}`;
-      }
-      if (ocrText && ocrText.trim().length > 0) {
-        evidenceDesc += `\n\n[OCR预处理提取的截图文字]\n${ocrText}`;
-      }
+      const batchMatchTemplate = withMandatoryRecordRules('batch_match', await getPromptTemplate('batch_match'));
+      const batchAssetNames = [...new Set(params.items.map(i => clean(i.assetName || '')).filter(Boolean))];
 
-      const batchMatchTemplate = await getPromptTemplate('batch_match');
-      const promptText = renderPromptTemplate(batchMatchTemplate, {
-        '证据描述': evidenceDesc,
-        '测评项列表': itemsJson,
-      });
+      /**
+       * 按输入预算档位构造消息。图片/文档/OCR 文本是大头，超限时逐级裁剪，
+       * 同一批 base64 只编码一次（见 encodedImages），这里仅取子集重建消息。
+       * 第一档与原逻辑完全一致——成功路径零行为变化。
+       */
+      const buildMessages = (ctx: typeof CONTEXT_BUDGETS[number]) => {
+        const shownImages = encodedImages.slice(0, ctx.maxImages);
+        const localContent: any[] = shownImages.map(img => ({
+          type: 'image_url',
+          image_url: { url: `data:${imageMimeFromBase64(img.base64)};base64,${img.base64}` },
+        }));
 
-      userContent.push({ type: 'text', text: promptText });
+        const allFileNames: string[] = [];
+        if (hasImages && !ocrPreprocess) {
+          allFileNames.push(...shownImages.map(i => `证据文件：${i.fileName}`));
+        } else if (hasImages && ocrPreprocess) {
+          allFileNames.push(...params.screenshots.map(f => `证据文件：${f.split('\\').pop()?.split('/').pop() || 'unknown'}`));
+        }
+        if (docFileNames.length > 0) {
+          allFileNames.push(...docFileNames.map(f => `证据文件：${f}`));
+        }
 
-      const messages = [
-        { role: 'system', content: '你是一名专业的等级保护测评师。请严格按照要求的JSON格式返回详细的分析结果。' },
-        { role: 'user', content: userContent },
-      ];
+        let evidenceDesc = '';
+        if (allFileNames.length > 0) {
+          const modeText = privacyMode ? '（已脱敏处理：OCR遮盖IP地址）' : '';
+          const ocrTextNote = ocrPreprocess ? '（已通过OCR提取文字）' : '';
+          evidenceDesc = `已提供 ${allFileNames.length} 个证据文件${modeText}${ocrTextNote}。`;
+          evidenceDesc += `\n\n文件列表（请根据分析结果，将相关的文件填入每个测评项的attachedFiles数组中）：\n${allFileNames.join('\n')}`;
+        }
+        if (docEntries.length > 0) {
+          const docContent = docEntries
+            .map(d => `\n=== 证据文件：${d.name} ===\n${clampText(d.content, ctx.docCharLimit)}\n`)
+            .join('');
+          evidenceDesc += `\n\n文档文本内容：\n${docContent}`;
+        }
+        const trimmedOcr = clampText(ocrText, ctx.ocrCharLimit);
+        if (trimmedOcr.trim().length > 0) {
+          evidenceDesc += `\n\n[证据文件提取的文字]\n${trimmedOcr}`;
+        }
+        if (ctx.id !== CONTEXT_BUDGETS[0].id && encodedImages.length > shownImages.length) {
+          evidenceDesc += `\n\n（本次仅随附前 ${shownImages.length} 个图片证据，共 ${encodedImages.length} 个；未随附部分不作为判定依据。）`;
+        }
+
+        const promptText = renderPromptTemplate(batchMatchTemplate, {
+          '证据描述': evidenceDesc,
+          '测评项列表': itemsJson,
+          // 本批测评项归属同一资产；逐项 assetName 已随 itemsJson 下发，这里给出汇总供核对
+          '测评对象': batchAssetNames.join('、'),
+        });
+        localContent.push({ type: 'text', text: promptText });
+        return [
+          { role: 'system', content: '你是一名专业的等级保护测评师。请严格按照要求的JSON格式返回详细的分析结果。' },
+          { role: 'user', content: localContent },
+        ];
+      };
 
       sendProgress({ stage: 'sending', message: '正在提交给AI分析...', percent: 60 });
-
       stopWaiting = startWaitHeartbeat(sendProgress, { from: 61, to: 90 });
 
-      // 使用云端模型列表做故障转移（失败自动切换下一模型）
+      // 上下文超限自动降级：full → medium → minimal。每档重建消息（图片取子集、
+      // 文档/OCR 裁剪、max_tokens 下调），仍超限才向外抛错并给出中文提示。
       let runResult: any;
       const controller = new AbortController();
       batchScreenshotsAbortController = controller;
       try {
-        runResult = await runWithFailover(config, mode, {
-          build: (ep) => ({
-            // 批量输出随测评项数线性增长，默认输出上限容易被截断导致 JSON 解析失败；
-            // 显式提高上限（gpt-4o 系列最大输出 16384），配合前端逐对象救回兜底。
-            body: JSON.stringify({ model: ep.model, messages, temperature, max_tokens: 16000 }),
-            timeoutMs: dynamicTimeout,
-          }),
-        }, controller.signal);
+        for (let bi = 0; bi < CONTEXT_BUDGETS.length; bi++) {
+          if (controller.signal.aborted) throw new Error('用户已取消');
+          const ctx = CONTEXT_BUDGETS[bi];
+          const messages = buildMessages(ctx);
+          if (bi > 0) {
+            log.warn(`[批量AI分析] 上下文超限，降级到 ${ctx.id} 档重试（图片≤${ctx.maxImages}，输出≤${ctx.maxTokens}）`);
+            // 旧心跳每秒会把 message 覆盖回「AI正在分析中」，降级提示必须持续可见。
+            // 停掉旧心跳 → 发降级提示 → 用专属 label 重开，finally 仍统一清理。
+            stopWaiting?.();
+            sendProgress({ stage: 'sending', message: '证据内容超出模型上下文，正在精简后重试...', percent: 58 });
+            stopWaiting = startWaitHeartbeat(sendProgress, { from: 59, to: 90, label: '精简证据后重试' });
+          }
+          try {
+            runResult = await runWithFailover(config, mode, {
+              build: (ep) => ({
+                // 输出随测评项数增长，显式提高上限；降级档同步下调，避免输出预算本身撑爆小窗口模型
+                body: JSON.stringify({ model: ep.model, messages, temperature, max_tokens: ctx.maxTokens }),
+                timeoutMs: dynamicTimeout,
+              }),
+            }, controller.signal);
+            break;
+          } catch (err: any) {
+            if (controller.signal.aborted) throw err;
+            // 仅上下文超限才降级重试；鉴权/网络/取消等错误立即上抛，避免无谓重复请求
+            if (isContextLengthError(err?.message || '') && bi < CONTEXT_BUDGETS.length - 1) continue;
+            throw err;
+          }
+        }
       } finally {
         stopWaiting?.();
         stopWaiting = null;
@@ -2651,13 +2848,16 @@ export function registerAIHandlers(): void {
 
       return sanitize({ success: true, data: { content } });
     } catch (error: any) {
-      sendProgress({ stage: 'error', message: error.message || '分析失败', percent: 0 });
+      const rawMessage = error?.message || 'AI分析失败';
+      const message = friendlyAiError(rawMessage);
+      sendProgress({ stage: 'error', message, percent: 0 });
       log.error('批量AI分析错误:', error);
       return sanitize({
         success: false,
         error: {
-          code: 'AI_BATCH_ERROR',
-          message: error.message || 'AI分析失败',
+          // 三档都超限时给专门 code，前端可据此引导用户精简证据；其余保持原 code
+          code: isContextLengthError(rawMessage) ? 'AI_CONTEXT_OVERFLOW' : 'AI_BATCH_ERROR',
+          message,
         },
       });
     }
@@ -2794,7 +2994,7 @@ export function registerAIHandlers(): void {
       const batch = await runBatchAiGeneric({
         blocks,
         promptKey: 'batch_issue_desc',
-        systemContent: '你是专业的等级保护测评师。为每条问题各提炼一句核心问题描述（不超过50字），直接指出风险或防护缺失，issueId 原样对应，只输出 JSON。',
+        systemContent: '你是专业的等级保护测评师。为每条问题各提炼一句客观问题描述（不超过50字），只写客观现状、不写风险或后果，issueId 原样对应，只输出 JSON。',
         isValid: (item: any) => typeof item.description === 'string' && !!item.description.trim(),
         onProgress: (cur, total) => sendProgress({
           stage: 'analyzing', message: `正在分析第 ${cur}/${total} 批`, percent: Math.round(((cur - 1) / total) * 100), current: cur, total,
@@ -2866,7 +3066,7 @@ export function registerAIHandlers(): void {
       const controlPoint = privacyMode ? desensitizeText(params.controlPoint, extraWords) : params.controlPoint;
       const controlName = privacyMode ? desensitizeText(params.controlName, extraWords) : params.controlName;
 
-      const issueDescTemplate = await getPromptTemplate('issue_desc');
+      const issueDescTemplate = withMandatoryIssueDescRules('issue_desc', await getPromptTemplate('issue_desc'));
       const systemPrompt = renderPromptTemplate(issueDescTemplate, {
         '问题标题': issueTitle,
         '安全域': securityDomain,
@@ -2886,7 +3086,7 @@ export function registerAIHandlers(): void {
             body: JSON.stringify({
               model: ep.model,
               messages: [
-                { role: 'system', content: '你是一名专业的等级保护测评师，擅长从问题信息中提炼核心安全问题和风险描述。' },
+                { role: 'system', content: '你是一名专业的等级保护测评师，擅长从问题信息中提炼客观问题描述，只陈述事实、不推断风险。' },
                 { role: 'user', content: systemPrompt },
               ],
               temperature,
@@ -3070,6 +3270,180 @@ export function registerAIHandlers(): void {
   });
 
   /**
+   * 重大风险隐患第一阶段：单条 AI 识别（是否与清单条目实质吻合），不做三要素、不写库。
+   */
+  ipcMain.handle('ai:matchMajorRisk', async (_event, rawParams: MajorRiskAiParams) => {
+    assertTrusted(_event);
+    try {
+      const params = sanitize(rawParams) as MajorRiskAiParams;
+      if (!params?.issueTitle && !params?.issueDescription) {
+        throw new Error('问题信息为空，无法识别');
+      }
+      const controller = new AbortController();
+      majorRiskAborts.register(controller);
+      let result: MajorRiskMatchResult;
+      try {
+        result = await generateMajorRiskMatch(params, controller.signal);
+      } catch (err: any) {
+        if (controller.signal.aborted || err?.message === '用户已取消') {
+          return sanitize({ success: false, error: { code: 'AI_MAJOR_RISK_MATCH_CANCELED', message: '已取消' } });
+        }
+        throw err;
+      } finally {
+        majorRiskAborts.unregister(controller);
+      }
+      try {
+        writeOperationLog({
+          action: 'ai_match_major_risk',
+          module: 'ai',
+          targetName: params.issueTitle,
+          description: `AI重大风险隐患识别: ${params.issueTitle} → ${result.matched ? '命中' : '未命中'}`,
+        });
+      } catch (logErr: any) {
+        log.error('[操作日志] 写入重大风险隐患识别日志失败:', logErr.message);
+      }
+      return sanitize({ success: true, data: result });
+    } catch (error: any) {
+      log.error('[ai:matchMajorRisk] 错误:', error?.message || error);
+      return sanitize({
+        success: false,
+        error: { code: 'AI_MATCH_MAJOR_RISK_ERROR', message: error?.message || '重大风险隐患识别失败' },
+      });
+    }
+  });
+
+  /**
+   * 重大风险隐患第一阶段批量识别：逐条判断是否命中清单并推送进度，不写库。
+   * 复用 majorRiskAborts 与 ai:batchMajorRiskProgress，前端无需新增订阅通道。
+   */
+  ipcMain.handle('ai:batchMatchMajorRisks', async (_event, rawParams: { issues: MajorRiskAiParams[] }) => {
+    assertTrusted(_event);
+    const sendProgress = (data: { stage: string; message: string; percent: number; current: number; total: number }) => {
+      try { _event.sender.send('ai:batchMajorRiskProgress', data); } catch (innerErr: any) {
+        log.warn('[批量重大风险隐患识别] 发送进度失败:', innerErr.message);
+      }
+    };
+    const params = sanitize(rawParams) as { issues: MajorRiskAiParams[] };
+    const issues = Array.isArray(params?.issues) ? params.issues : [];
+    if (issues.length === 0) {
+      return sanitize({ success: false, error: { code: 'NO_ISSUES', message: '没有待识别的问题' } });
+    }
+    const controller = new AbortController();
+    majorRiskAborts.register(controller);
+    const results: MajorRiskMatchResult[] = [];
+    try {
+      const cfgRows = await getDb().select().from(schema.aiConfigs).limit(1);
+      const cfg = cfgRows.length ? normalizeConfig(sanitize(cfgRows[0])) : null;
+      const privacyMode = cfg?.privacyMode === 1;
+      const extraWords = cfg?.sensitiveWords
+        ? String(cfg.sensitiveWords).split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean)
+        : [];
+      const clean = (v: string): string => (privacyMode ? desensitizeText(v || '', extraWords) : (v || ''));
+
+      const catalogRows = await getDb().select().from(schema.majorRiskCatalog)
+        .where(eq(schema.majorRiskCatalog.enabled, 1));
+      const catalogItems = catalogRows.map(toMajorRiskCatalogItem);
+      const allowedByIssue = new Map<string, string[]>();
+      const blocks: string[] = [];
+      for (const issue of issues) {
+        if (controller.signal.aborted) break;
+        const candidates = matchCatalogCandidates(issue, catalogItems);
+        allowedByIssue.set(issue.issueId, candidates.map(c => c.code || c.id).filter(Boolean) as string[]);
+        const snippets = await searchAssessmentRecords({
+          projectId: issue.projectId,
+          issueId: issue.issueId,
+          keyword: `${issue.issueDescription || ''} ${issue.issueTitle || ''}`,
+          limit: 12,
+        });
+        blocks.push(
+          `issueId：${issue.issueId}\n问题标题：${clean(issue.issueTitle || '')}\n安全域：${clean(issue.securityDomain || '')}\n` +
+          `控制点：${clean(issue.controlPoint || '')}\n控制项：${clean(issue.controlName || '')}\n测评对象：${clean(issue.assetName || '')}\n` +
+          `问题描述：${clean(issue.issueDescription || '')}\n初判等级：${clean(issue.riskLevel || '')}\n` +
+          `《重大风险隐患清单》候选条目：\n${formatCatalogCandidates(candidates)}\n` +
+          `相关现场测评记录：\n${formatRecordSnippets(snippets)}`
+        );
+      }
+      if (controller.signal.aborted) throw new Error('用户已取消');
+
+      const batch = await runBatchAiGeneric({
+        blocks,
+        promptKey: 'batch_major_risk_match',
+        systemContent: '你是网络安全等级保护测评专家。本阶段只判断问题是否实质命中给定清单条目，catalogId 原样取自候选不得编造，issueId 原样对应；严禁三要素分析与最终判定。只输出 JSON。',
+        isValid: (item: any) => item?.matched === true || item?.matched === false || typeof item?.matched === 'string',
+        onProgress: (cur, total) => sendProgress({
+          stage: 'matching',
+          message: `正在识别第 ${cur}/${total} 批（每批最多5条，含现场记录检索）`,
+          percent: Math.round(((cur - 1) / total) * 100),
+          current: cur,
+          total,
+        }),
+        signal: controller.signal,
+        temperature: 0.2,
+      });
+
+      for (const issue of issues) {
+        if (controller.signal.aborted) break;
+        const item = batch.byId.get(issue.issueId);
+        if (!item) {
+          results.push({
+            issueId: issue.issueId, matched: false, catalogId: '', catalogTitle: '',
+            reason: '', success: false, error: 'AI 未返回该条结果',
+          });
+          continue;
+        }
+        try {
+          const result = parseMajorRiskMatchResult(JSON.stringify(item), issue.issueId, allowedByIssue.get(issue.issueId) || []);
+          if (result.catalogId) {
+            const resolved = resolveCatalogItemId(catalogItems, result.catalogId);
+            if (resolved) result.catalogId = resolved;
+            else {
+              result.matched = false;
+              result.catalogId = '';
+              result.catalogTitle = '';
+              result.reason = `清单编号无法解析为有效条目，已按未匹配处理。${result.reason || ''}`.slice(0, 1200);
+            }
+          }
+          if (isMajorRiskMatchParseFailed(result)) {
+            log.warn(`[重大隐患识别] 批量结果解析失败（issueId=${issue.issueId}）`);
+          }
+          results.push(result);
+        } catch (e: any) {
+          results.push({
+            issueId: issue.issueId, matched: false, catalogId: '', catalogTitle: '',
+            reason: '', success: false, error: e?.message || '结果解析失败',
+          });
+        }
+      }
+      const canceled = controller.signal.aborted;
+      sendProgress({
+        stage: canceled ? 'canceled' : 'done',
+        message: canceled ? '已取消' : `完成 ${results.filter(r => r.success).length}/${issues.length} 条`,
+        percent: 100,
+        current: issues.length,
+        total: issues.length,
+      });
+      try {
+        writeOperationLog({
+          action: 'ai_batch_match_major_risk',
+          module: 'ai',
+          description: `AI批量重大风险隐患识别: ${issues.length} 条，成功 ${results.filter(r => r.success).length} 条${canceled ? '（已取消）' : ''}`,
+        });
+      } catch (logErr: any) {
+        log.error('[操作日志] 写入AI批量重大风险隐患识别日志失败:', logErr.message);
+      }
+      return sanitize({ success: true, data: { results, canceled } });
+    } catch (error: any) {
+      log.error('[ai:batchMatchMajorRisks] 错误:', error?.message || error);
+      return sanitize({
+        success: false,
+        error: { code: 'AI_BATCH_MATCH_MAJOR_RISK_ERROR', message: error?.message || '批量重大风险隐患识别失败' },
+      });
+    } finally {
+      majorRiskAborts.unregister(controller);
+    }
+  });
+
+  /**
    * 重大风险隐患：单条三要素识别。召回清单 + 检索现场记录 → AI 草稿（不写库）。
    * 前端回填表单、人工复核后走 majorRisk:save 落库。
    */
@@ -3155,10 +3529,14 @@ export function registerAIHandlers(): void {
         sortOrder: r.sortOrder, enabled: r.enabled === 1, createdAt: r.createdAt, updatedAt: r.updatedAt,
       }));
       const allowedByIssue = new Map<string, string[]>();
+      const fixedByIssue = new Map<string, { item: MajorRiskCatalogItem; title: string }>();
       const blocks: string[] = [];
       for (const issue of issues) {
         if (controller.signal.aborted) break;
-        const candidates = matchCatalogCandidates(issue, catalogItems);
+        // 第二阶段沿用第一阶段命中的条目，避免批量分析重新挑选清单造成阶段间错配
+        const fixed = await getFixedMajorRiskMatch(issue);
+        if (fixed) fixedByIssue.set(issue.issueId, fixed);
+        const candidates = fixed ? [fixed.item] : matchCatalogCandidates(issue, catalogItems);
         allowedByIssue.set(issue.issueId, candidates.map(c => c.code || c.id).filter(Boolean) as string[]);
         const snippets = await searchAssessmentRecords({
           projectId: issue.projectId,
@@ -3201,6 +3579,11 @@ export function registerAIHandlers(): void {
         }
         try {
           const draft = parseMajorRiskDraft(JSON.stringify(item), allowedByIssue.get(issue.issueId) || []);
+          const fixed = fixedByIssue.get(issue.issueId);
+          if (fixed) {
+            draft.catalogId = fixed.item.id;
+            draft.catalogTitle = fixed.title;
+          }
           // 与单条一致：空召回收敛为 non_major
           if ((allowedByIssue.get(issue.issueId) || []).length === 0 && draft.verdict === 'major') {
             draft.verdict = 'non_major';

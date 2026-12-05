@@ -1351,6 +1351,8 @@ async function restoreFromZipBackupIncrementalInner(
                 verdict: a.verdict || 'pending', conclusion: a.conclusion,
                 analyst: a.analyst, analyzedAt: a.analyzed_at,
                 reviewedAt: a.reviewed_at, source: a.source || 'manual',
+                matchStatus: a.match_status, matchReason: a.match_reason,
+                matchedAt: a.matched_at,
                 updatedAt: a.updated_at,
               }).where(eq(schema.majorRiskAnalysis.id, a.id)).run();
             } else {
@@ -1361,6 +1363,8 @@ async function restoreFromZipBackupIncrementalInner(
                 verdict: a.verdict || 'pending', conclusion: a.conclusion,
                 analyst: a.analyst, analyzedAt: a.analyzed_at,
                 reviewedAt: a.reviewed_at, source: a.source || 'manual',
+                matchStatus: a.match_status, matchReason: a.match_reason,
+                matchedAt: a.matched_at,
                 createdAt: a.created_at, updatedAt: a.updated_at,
               }).run();
             }

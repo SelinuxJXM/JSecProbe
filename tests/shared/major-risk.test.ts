@@ -4,6 +4,9 @@ import {
   formatCatalogCandidates,
   formatRecordSnippets,
   parseMajorRiskDraft,
+  parseMajorRiskMatchResult,
+  isMajorRiskMatchParseFailed,
+  resolveCatalogItemId,
   countMitigationHits,
   MITIGATION_TERMS,
 } from '../../shared/major-risk';
@@ -137,6 +140,63 @@ describe('重大风险隐患 AI 草稿解析', () => {
     const ok = parseMajorRiskDraft(json, ['9.9.9.9']);
     expect(ok.catalogId).toBe('9.9.9.9');
     expect(ok.catalogTitle).toBe('模型编造的条目');
+  });
+});
+
+describe('第一阶段 AI 识别结果解析（与三要素严格分离）', () => {
+  it('命中时保留白名单内的编号、标题与匹配依据', () => {
+    const result = parseMajorRiskMatchResult(JSON.stringify({
+      matched: true, catalogId: '6.1.1.1', catalogTitle: '机房出入口访问控制措施缺失',
+      reason: '机房出入口未配置门禁与专人值守，与判定要点实质一致。',
+    }), 'issue-1', ['6.1.1.1', '6.1.4.1']);
+    expect(result.issueId).toBe('issue-1');
+    expect(result.matched).toBe(true);
+    expect(result.catalogId).toBe('6.1.1.1');
+    expect(result.catalogTitle).toBe('机房出入口访问控制措施缺失');
+    expect(result.reason).toContain('门禁');
+    expect(result.success).toBe(true);
+  });
+
+  it('模型编造编号时收敛为未匹配，并留下可检索的原因', () => {
+    const result = parseMajorRiskMatchResult(JSON.stringify({
+      matched: true, catalogId: '9.9.9.9', catalogTitle: '编造条目', reason: '看起来相关',
+    }), 'issue-2', ['6.1.1.1']);
+    expect(result.matched).toBe(false);
+    expect(result.catalogId).toBe('');
+    expect(result.catalogTitle).toBe('');
+    expect(result.reason).toContain('不在本次召回候选');
+  });
+
+  it('未命中与空候选都保持未匹配，不产生任何判定字段', () => {
+    const none = parseMajorRiskMatchResult(JSON.stringify({
+      matched: false, catalogId: '', catalogTitle: '', reason: '无实质吻合条目',
+    }), 'issue-3', ['6.1.1.1']);
+    const empty = parseMajorRiskMatchResult(JSON.stringify({
+      matched: true, catalogId: '', catalogTitle: '', reason: '无法确认',
+    }), 'issue-4', []);
+    expect(none.matched).toBe(false);
+    expect(empty.matched).toBe(false);
+    // 阶段隔离：识别结果的运行时字段里不得出现三要素或最终判定
+    for (const key of ['verdict', 'relevance', 'severity', 'frequency', 'conclusion']) {
+      expect(Object.keys(none)).not.toContain(key);
+    }
+  });
+
+  it('解析失败显式标记，调用方不会把空结果当作正常未命中', () => {
+    const failed = parseMajorRiskMatchResult('不是 JSON', 'issue-5', ['6.1.1.1']);
+    expect(failed.matched).toBe(false);
+    expect(isMajorRiskMatchParseFailed(failed)).toBe(true);
+    const ok = parseMajorRiskMatchResult('{"matched":false}', 'issue-6', ['6.1.1.1']);
+    expect(isMajorRiskMatchParseFailed(ok)).toBe(false);
+  });
+});
+
+describe('清单编号与条目 id 的换算', () => {
+  it('模型给出的编号或条目 id 都能解析为落库用的 id', () => {
+    expect(resolveCatalogItemId(catalog, '6.1.1.1')).toBe('1');
+    expect(resolveCatalogItemId(catalog, '1')).toBe('1');
+    expect(resolveCatalogItemId(catalog, '9.9.9.9')).toBe('');
+    expect(resolveCatalogItemId(catalog, '')).toBe('');
   });
 });
 

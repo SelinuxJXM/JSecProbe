@@ -153,6 +153,7 @@ export async function initDatabase(): Promise<void> {
     await initKnowledgeBase();
     await initCommandLibrary();
     await initMajorRiskCatalog();
+    await initCheckpointSeeds();
 
     log.info('数据库初始化成功');
   } catch (error) {
@@ -393,6 +394,9 @@ async function autoCreateTables(sqlite: Database.Database): Promise<void> {
       analyzed_at TEXT,
       reviewed_at TEXT,
       source TEXT NOT NULL DEFAULT 'manual',
+      match_status TEXT,
+      match_reason TEXT,
+      matched_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -496,6 +500,7 @@ async function autoCreateTables(sqlite: Database.Database): Promise<void> {
       default_standard TEXT DEFAULT '',
       standard_data_version INTEGER NOT NULL DEFAULT 1,
       major_risk_seed_version INTEGER NOT NULL DEFAULT 0,
+      checkpoint_seed_version INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
 
@@ -559,16 +564,15 @@ async function autoCreateTables(sqlite: Database.Database): Promise<void> {
       control_point TEXT,
       requirement TEXT NOT NULL,
       checkpoints TEXT NOT NULL DEFAULT '[]',
-      interpretation TEXT,
-      result_template TEXT,
-      catalog_no TEXT,
+      judgment_criteria TEXT,
+      standard_type TEXT,
+      min_level INTEGER NOT NULL DEFAULT 2,
+      max_level INTEGER NOT NULL DEFAULT 4,
       source TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS assessment_checkpoints_semantic_device_unique
-      ON assessment_checkpoints(semantic_key, device_key);
     CREATE INDEX IF NOT EXISTS assessment_checkpoints_semantic_idx
       ON assessment_checkpoints(semantic_key);
     CREATE INDEX IF NOT EXISTS assessment_checkpoints_control_point_idx
@@ -601,6 +605,36 @@ async function autoCreateTables(sqlite: Database.Database): Promise<void> {
     }
   } catch (err) {
     log.warn('standards 表字段迁移失败:', err);
+  }
+
+  // 兼容旧库：assessment_checkpoints 已存在但缺「判断标准/标准类型」时补齐
+  // （CREATE TABLE IF NOT EXISTS 不会更新已存在的表；迁移 0013 只对新库执行）
+  try {
+    const cpCols = sqlite.prepare("PRAGMA table_info(assessment_checkpoints)").all() as Array<{ name: string }>;
+    const cpColNames = cpCols.map(c => c.name);
+    for (const col of [
+      { name: 'judgment_criteria', ddl: 'ALTER TABLE assessment_checkpoints ADD COLUMN judgment_criteria TEXT' },
+      { name: 'standard_type', ddl: 'ALTER TABLE assessment_checkpoints ADD COLUMN standard_type TEXT' },
+      { name: 'min_level', ddl: 'ALTER TABLE assessment_checkpoints ADD COLUMN min_level INTEGER NOT NULL DEFAULT 2' },
+      { name: 'max_level', ddl: 'ALTER TABLE assessment_checkpoints ADD COLUMN max_level INTEGER NOT NULL DEFAULT 4' },
+    ]) {
+      if (!cpColNames.includes(col.name)) {
+        sqlite.exec(col.ddl);
+        log.info(`已添加 ${col.name} 列到 assessment_checkpoints 表`);
+      }
+    }
+  } catch (err) {
+    log.warn('assessment_checkpoints 表字段迁移失败:', err);
+  }
+
+  // 适用等级纳入唯一键：旧库的两列唯一键会让二级/三级同名条目互相覆盖。
+  // 无条件重建（DROP + CREATE IF NOT EXISTS），存量行的 2~4 区间与原唯一键语义一致。
+  try {
+    sqlite.exec('DROP INDEX IF EXISTS assessment_checkpoints_semantic_device_unique');
+    sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS assessment_checkpoints_semantic_level_unique
+      ON assessment_checkpoints(semantic_key, device_key, min_level, max_level)`);
+  } catch (err) {
+    log.warn('assessment_checkpoints 唯一索引重建失败:', err);
   }
 
   log.info('自动建表完成');
@@ -791,9 +825,24 @@ function ensureCompatColumns(sqlite: Database.Database): void {
     addColumnIfMissing('issues', column, ddl, '风险分析 0005');
   }
 
+  // 重大风险隐患第一阶段识别（0012）：与迁移并行保留无条件兜底，
+  // 防止旧备份恢复后账本已完成但列缺失，运行时报 no such column。
+  const MAJOR_RISK_MATCH_COLUMNS: Array<[string, string]> = [
+    ['match_status', 'ALTER TABLE major_risk_analysis ADD COLUMN match_status TEXT'],
+    ['match_reason', 'ALTER TABLE major_risk_analysis ADD COLUMN match_reason TEXT'],
+    ['matched_at', 'ALTER TABLE major_risk_analysis ADD COLUMN matched_at TEXT'],
+  ];
+  for (const [column, ddl] of MAJOR_RISK_MATCH_COLUMNS) {
+    addColumnIfMissing('major_risk_analysis', column, ddl, '重大风险隐患识别 0012');
+  }
+
   // 重大风险隐患清单内置种子版本：0=未入驻；从旧库恢复时补列后仍为 0，下次启动入驻一次
   addColumnIfMissing('system_settings', 'major_risk_seed_version',
     'ALTER TABLE system_settings ADD COLUMN major_risk_seed_version INTEGER NOT NULL DEFAULT 0', '兼容旧库');
+
+  // 测评点知识库内置种子版本：同上，0=未入驻，补列后下次启动入驻一次
+  addColumnIfMissing('system_settings', 'checkpoint_seed_version',
+    'ALTER TABLE system_settings ADD COLUMN checkpoint_seed_version INTEGER NOT NULL DEFAULT 0', '兼容旧库');
 
   // 系统设置创建时间
   // 注意：SQLite 的 `ALTER TABLE ADD COLUMN` **只接受常量默认值**，
@@ -1733,5 +1782,73 @@ async function initMajorRiskCatalog(): Promise<void> {
     log.info(`重大风险隐患清单入驻完成: 本次新增 ${missing.length} 条（种子共 ${seeds.length} 条）`);
   } catch (error) {
     log.error('重大风险隐患清单入驻失败:', error);
+  }
+}
+
+/**
+ * 测评点知识库内置入驻：从 S2A2G2 / S3A3G3 现场测评记录表提取的 783 条测评点。
+ *
+ * 幂等策略与重大风险清单一致：
+ *  - system_settings.checkpoint_seed_version 低于种子版本时才补种，补完写回版本号；
+ *  - 按唯一键（语义键+设备键+等级区间）只插缺失项，不覆盖用户手改/导入的条目；
+ *  - 用户主动清空知识库不回滚版本，避免每次重启又把内置数据塞回去。
+ * 种子条目携带的语义键/设备键由导入器纯函数离线生成，与运行时落库口径一致。
+ */
+async function initCheckpointSeeds(): Promise<void> {
+  const dbInstance = getDb();
+  try {
+    const { getCheckpointSeeds, CHECKPOINT_SEED_VERSION } = await import('./seeds/checkpoints');
+    const [settings] = await dbInstance.select().from(schema.systemSettings).limit(1);
+    const current = Number(settings?.checkpointSeedVersion ?? 0);
+    if (current >= CHECKPOINT_SEED_VERSION) {
+      log.info(`测评点知识库已入驻(v${current})，跳过 seed 加载`);
+      return;
+    }
+
+    const seeds = getCheckpointSeeds();
+    const existingRows = dbInstance.select({
+      semanticKey: schema.assessmentCheckpoints.semanticKey,
+      deviceKey: schema.assessmentCheckpoints.deviceKey,
+      minLevel: schema.assessmentCheckpoints.minLevel,
+      maxLevel: schema.assessmentCheckpoints.maxLevel,
+    }).from(schema.assessmentCheckpoints).all();
+    const keyOf = (s: { semanticKey: string; deviceKey: string; minLevel: number; maxLevel: number }) =>
+      `${s.semanticKey}\u0001${s.deviceKey}\u0001${s.minLevel}\u0001${s.maxLevel}`;
+    const existingKeys = new Set(existingRows.map(keyOf));
+    const missing = seeds.filter(s => !existingKeys.has(keyOf(s)));
+
+    const now = new Date().toISOString();
+    if (missing.length > 0) {
+      dbInstance.transaction((tx) => {
+        for (let i = 0; i < missing.length; i += 50) {
+          tx.insert(schema.assessmentCheckpoints).values(missing.slice(i, i + 50).map(s => ({
+            id: randomUUID(),
+            semanticKey: s.semanticKey,
+            deviceKey: s.deviceKey,
+            domain: s.domain || null,
+            controlPoint: s.controlPoint || null,
+            requirement: s.requirement,
+            checkpoints: JSON.stringify(s.checkpoints),
+            judgmentCriteria: s.judgmentCriteria || null,
+            standardType: s.standardType || null,
+            minLevel: s.minLevel,
+            maxLevel: s.maxLevel,
+            resultTemplate: s.resultTemplate || null,
+            source: s.source || '内置/现场测评记录',
+            createdAt: now,
+            updatedAt: now,
+          }))).onConflictDoNothing().run();
+        }
+      });
+    }
+
+    if (settings?.id) {
+      await dbInstance.update(schema.systemSettings)
+        .set({ checkpointSeedVersion: CHECKPOINT_SEED_VERSION, updatedAt: now })
+        .where(eq(schema.systemSettings.id, settings.id));
+    }
+    log.info(`测评点知识库入驻完成: 本次新增 ${missing.length} 条（种子共 ${seeds.length} 条）`);
+  } catch (error) {
+    log.error('测评点知识库入驻失败:', error);
   }
 }

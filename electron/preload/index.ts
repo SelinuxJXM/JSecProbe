@@ -56,6 +56,7 @@ const majorRiskService: ApiBridge['majorRisk'] = {
   list: ipc('majorRisk:list'),
   save: ipc('majorRisk:save'),
   clear: ipc('majorRisk:clear'),
+  applyMatch: ipc('majorRisk:applyMatch'),
   exportExcel: ipc('majorRisk:exportExcel'),
   catalogList: ipc('majorRisk:catalogList'),
   catalogSave: ipc('majorRisk:catalogSave'),
@@ -166,6 +167,17 @@ const aiService = {
     ipcRenderer.on('ai:batchRiskProgress', handler);
     return () => ipcRenderer.removeListener('ai:batchRiskProgress', handler);
   },
+  matchMajorRisk: ipc<{
+    issueId: string; matched: boolean; catalogId: string; catalogTitle: string;
+    reason: string; success: boolean; error?: string;
+  }>('ai:matchMajorRisk'),
+  batchMatchMajorRisks: ipc<{
+    results: Array<{
+      issueId: string; matched: boolean; catalogId: string; catalogTitle: string;
+      reason: string; success: boolean; error?: string;
+    }>;
+    canceled?: boolean;
+  }>('ai:batchMatchMajorRisks'),
   analyzeMajorRisk: ipc<{ catalogId: string; catalogTitle: string; relevance: string; severity: string; frequency: string; verdict: string; conclusion: string }>('ai:analyzeMajorRisk'),
   cancelMajorRiskAnalysis: ipc<{ canceled: boolean }>('ai:cancelMajorRiskAnalysis'),
   batchAnalyzeMajorRisks: ipc<{

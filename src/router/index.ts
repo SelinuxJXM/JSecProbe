@@ -78,6 +78,13 @@ const routes: RouteRecordRaw[] = [
             component: () => import('@/views/major-risk/index.vue'),
             meta: { title: '重大风险隐患', icon: 'Warning', requiresProject: true },
           },
+          {
+            // 第六阶段：项目报告。报告入口从整改建议页移出，作为流程终点单开一页。
+            path: ':id/report',
+            name: 'ProjectReport',
+            component: () => import('@/views/report/index.vue'),
+            meta: { title: '项目报告', icon: 'Document', requiresProject: true },
+          },
         ],
       },
       {

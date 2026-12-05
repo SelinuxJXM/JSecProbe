@@ -4,7 +4,7 @@
       <div class="cp-header-text">
         <div class="settings-section-title">测评点知识库</div>
         <div class="hint-text">
-          导入等保测评作业指导书，把每条测评项拆成可核查的测评点。AI 分析时会按测评项与设备类型自动召回，逐点生成证据与判定。
+          导入等保测评作业指导书，按「控制点 / 控制项 / 检查方法 / 判断标准 / 标准类型 / 预期结果 / 设备类型 / 适用等级」拆成可核查的测评点。AI 分析时按控制项、设备类型与项目等级自动召回，逐点生成证据与判定。
         </div>
       </div>
       <div class="cp-header-actions">
@@ -16,7 +16,7 @@
     </div>
 
     <el-row :gutter="12" class="cp-stats">
-      <el-col :span="8"><div class="stat-box"><div class="stat-num">{{ stats.total }}</div><div class="stat-label">已导入测评项</div></div></el-col>
+      <el-col :span="8"><div class="stat-box"><div class="stat-num">{{ stats.total }}</div><div class="stat-label">已导入控制项</div></div></el-col>
       <el-col :span="8"><div class="stat-box"><div class="stat-num">{{ stats.withDevice }}</div><div class="stat-label">含设备类型</div></div></el-col>
       <el-col :span="8"><div class="stat-box"><div class="stat-num warn">{{ stats.unmatched }}</div><div class="stat-label">未匹配标准条款</div></div></el-col>
     </el-row>
@@ -45,21 +45,26 @@
         <el-table-column prop="seq" label="序号" width="60" />
         <el-table-column label="匹配" width="80">
           <template #default="{ row }">
-            <el-tag :type="row.match === 'auto' ? 'success' : row.match === 'fuzzy' ? 'warning' : 'info'" size="small">
-              {{ row.match === 'auto' ? '自动' : row.match === 'fuzzy' ? '模糊' : '未匹配' }}
+            <el-tag :type="matchTagType(row.match)" size="small">
+              {{ matchLabel(row.match) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="controlPoint" label="类别/控制点" width="110" show-overflow-tooltip />
-        <el-table-column prop="requirement" label="测评项" min-width="240" show-overflow-tooltip />
-        <el-table-column label="测评点" width="90">
+        <el-table-column prop="controlPoint" label="控制点" width="110" show-overflow-tooltip />
+        <el-table-column prop="requirement" label="控制项" min-width="240" show-overflow-tooltip />
+        <el-table-column label="检查方法" width="90">
           <template #default="{ row }">{{ row.checkpoints.length }} 条</template>
+        </el-table-column>
+        <el-table-column prop="standardType" label="标准类型" width="110" show-overflow-tooltip />
+        <el-table-column label="适用等级" width="100">
+          <template #default="{ row }">{{ levelLabel(row.minLevel, row.maxLevel) }}</template>
         </el-table-column>
         <el-table-column label="匹配条款" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">{{ row.matchedRequirement || '-' }}</template>
         </el-table-column>
-        <el-table-column prop="deviceKey" label="设备" width="90" />
-        <el-table-column prop="catalogNo" label="条款号" width="150" show-overflow-tooltip />
+        <el-table-column label="设备类型" width="110">
+          <template #default="{ row }">{{ formatDeviceLabel(row.deviceKey) }}</template>
+        </el-table-column>
       </el-table>
       <div class="hint-text" style="margin-top: 8px">
         提示：勾选后点击"确认导入"。同语义键+设备的记录会被更新；系统会自动去重。导入后在现场测评页的 AI 分析中会逐点核查。
@@ -70,25 +75,30 @@
     <template v-else>
       <el-divider content-position="left">已导入记录 — {{ records.length }} 条</el-divider>
       <div class="record-toolbar">
-        <el-input v-model="keyword" placeholder="搜索测评项 / 控制点 / 设备类型 / 条款号" clearable
+        <el-input v-model="keyword" placeholder="搜索控制项 / 控制点 / 设备类型 / 标准类型 / 适用等级" clearable
           style="width: 360px" :prefix-icon="Search" @change="loadRecords" />
-        <span class="hint-text">点击「编辑」可修改测评项内容、测评点、设备类型等；删除单条无需清空重导</span>
+        <span class="hint-text">点击「编辑」可修改控制项、检查方法、判断标准、标准类型、预期结果、设备类型、适用等级等；删除单条无需清空重导</span>
       </div>
       <el-table :data="records" border size="small" max-height="calc(100vh - 420px)">
         <el-table-column label="匹配" width="80">
           <template #default="{ row }">
-            <el-tag :type="row.match === 'auto' ? 'success' : row.match === 'fuzzy' ? 'warning' : 'info'" size="small" effect="plain">
-              {{ row.match === 'auto' ? '自动' : row.match === 'fuzzy' ? '模糊' : '未匹配' }}
+            <el-tag :type="matchTagType(row.match)" size="small" effect="plain">
+              {{ matchLabel(row.match) }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="controlPoint" label="控制点" width="110" show-overflow-tooltip />
-        <el-table-column prop="requirement" label="测评项" min-width="220" show-overflow-tooltip />
-        <el-table-column label="测评点" width="80">
+        <el-table-column prop="requirement" label="控制项" min-width="220" show-overflow-tooltip />
+        <el-table-column label="检查方法" width="90">
           <template #default="{ row }">{{ row.checkpoints.length }} 条</template>
         </el-table-column>
-        <el-table-column prop="deviceKey" label="设备" width="100" show-overflow-tooltip />
-        <el-table-column prop="catalogNo" label="条款号" width="140" show-overflow-tooltip />
+        <el-table-column prop="standardType" label="标准类型" width="110" show-overflow-tooltip />
+        <el-table-column label="适用等级" width="100">
+          <template #default="{ row }">{{ levelLabel(row.minLevel, row.maxLevel) }}</template>
+        </el-table-column>
+        <el-table-column label="设备类型" width="130" show-overflow-tooltip>
+          <template #default="{ row }">{{ formatDeviceLabel(row.deviceKey) }}</template>
+        </el-table-column>
         <el-table-column prop="updatedAt" label="更新时间" width="150" show-overflow-tooltip />
         <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
@@ -102,7 +112,7 @@
     <div v-if="stats.total === 0 && !preview" class="cp-empty">
       <div class="cp-empty-icon"><el-icon :size="30"><Upload /></el-icon></div>
       <div class="cp-empty-title">尚未导入测评点知识库</div>
-      <div class="cp-empty-desc">点击右上角「选择指导书导入」，选择等保测评指导书的 Excel 文件。<br />导入后 AI 现场测评分析会自动按测评项逐点核查。</div>
+      <div class="cp-empty-desc">点击右上角「选择指导书导入」，选择等保测评指导书的 Excel 文件。<br />导入后 AI 现场测评分析会自动按控制项逐点核查。</div>
     </div>
 
     <!-- 编辑弹窗 -->
@@ -116,27 +126,38 @@
         <el-form-item label="控制点">
           <el-input v-model="editForm.controlPoint" placeholder="如：身份鉴别 / 访问控制" />
         </el-form-item>
-        <el-form-item label="测评项" required>
+        <el-form-item label="控制项" required>
           <el-input v-model="editForm.requirement" type="textarea" :rows="3" placeholder="标准条款原文，参与语义键匹配" />
         </el-form-item>
-        <el-form-item label="测评方法" required>
+        <el-form-item label="检查方法" required>
           <el-input v-model="checkpointsText" type="textarea" :rows="6"
             placeholder="每行一个测评点；系统保存时会按编号重新拆分" />
           <div class="hint-text">提示：可直接逐行书写，也可保留 1) 2) 3) 编号；保存时自动按编号拆分。</div>
         </el-form-item>
+        <el-form-item label="判断标准">
+          <el-input v-model="editForm.judgmentCriteria" type="textarea" :rows="3" placeholder="如：1）2）全部满足则符合，其他情况则不符合" />
+          <div class="hint-text">会注入 AI 提示词，辅助符合性判定。</div>
+        </el-form-item>
+        <el-form-item label="标准类型">
+          <el-select v-model="editForm.standardType" placeholder="留空=通用" clearable filterable allow-create style="width: 100%">
+            <el-option label="安全通用要求" value="安全通用要求" />
+            <el-option label="安全扩展要求" value="安全扩展要求" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="预期结果">
           <el-input v-model="editForm.resultTemplate" type="textarea" :rows="2" placeholder="核查通过时应看到的配置/状态示例" />
         </el-form-item>
-        <el-form-item label="要求解读">
-          <el-input v-model="editForm.interpretation" type="textarea" :rows="2" placeholder="条款含义与关键风险点说明" />
+        <el-form-item label="适用等级">
+          <el-select v-model="editForm.levels" multiple placeholder="不选=通用（任意等级）" style="width: 100%">
+            <el-option v-for="l in levelOptions" :key="l.value" :label="l.label" :value="l.value" />
+          </el-select>
+          <div class="hint-text">AI 分析时只召回适用于项目等级的测评点；二级、三级分别导入的条目可独立保存。</div>
         </el-form-item>
         <el-form-item label="设备类型">
-          <el-select v-model="editForm.deviceKey" placeholder="留空=通用" clearable filterable allow-create style="width: 100%">
-            <el-option v-for="d in deviceOptions" :key="d" :label="d" :value="d" />
+          <el-select v-model="editForm.deviceKey" placeholder="留空=通用" clearable filterable style="width: 100%">
+            <el-option v-for="d in deviceOptions" :key="d" :label="formatDeviceLabel(d)" :value="d" />
           </el-select>
-        </el-form-item>
-        <el-form-item label="标准条款号">
-          <el-input v-model="editForm.catalogNo" placeholder="如 GBT22239-2019-8.1.4.1" />
+          <div class="hint-text">界面显示中文名，保存的仍是程序内部设备键，保证 AI 召回能匹配。</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -151,6 +172,28 @@
 import { ref, nextTick, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Upload, Refresh, Delete, Download, Search } from '@element-plus/icons-vue';
+import { formatLevelRange } from '../../../../shared/checkpoint-level';
+import { PRIMARY_DEVICE_KEYS, formatDeviceLabel } from '../../../../shared/device-labels';
+
+/** 等级区间 → 多选值；展示/编辑共用，避免两端口径不一致 */
+function levelRange(min: any, max: any): number[] {
+  const a = Number(min) || 2;
+  const b = Number(max) || 4;
+  const out: number[] = [];
+  for (let i = a; i <= b; i++) out.push(i);
+  return out.length ? out : [2, 3, 4];
+}
+function levelLabel(min: any, max: any): string {
+  return formatLevelRange(Number(min) || 2, Number(max) || 4);
+}
+
+/** 匹配列标签：auto=自动、fuzzy=模糊、builtin=程序内置、其余=未匹配 */
+function matchLabel(match: string): string {
+  return match === 'auto' ? '自动' : match === 'fuzzy' ? '模糊' : match === 'builtin' ? '内置' : '未匹配';
+}
+function matchTagType(match: string): 'success' | 'warning' | 'primary' | 'info' {
+  return match === 'auto' ? 'success' : match === 'fuzzy' ? 'warning' : match === 'builtin' ? 'primary' : 'info';
+}
 
 /** 与后端 checkpoint-core.splitCheckpoints 同逻辑的本地副本：把编号串拆成逐条 */
 function splitPoints(text: string): string[] {
@@ -187,14 +230,16 @@ const records = ref<any[]>([]);
 const keyword = ref('');
 const editVisible = ref(false);
 const saving = ref(false);
-const editForm = ref<any>({ id: '', domain: '', controlPoint: '', requirement: '', resultTemplate: '', interpretation: '', deviceKey: '', catalogNo: '' });
+const editForm = ref<any>({ id: '', domain: '', controlPoint: '', requirement: '', resultTemplate: '', judgmentCriteria: '', standardType: '', deviceKey: '', levels: [2, 3, 4] });
 const checkpointsText = ref('');
+const levelOptions = [{ label: '二级', value: 2 }, { label: '三级', value: 3 }, { label: '四级', value: 4 }];
 const domainOptions = ['安全物理环境', '安全通信网络', '安全区域边界', '安全计算环境', '安全管理中心', '安全管理制度', '安全管理机构', '安全人员管理', '安全建设管理', '安全运维管理'];
-const deviceOptions = ['linux', 'windows', 'nginx', 'tomcat', 'mysql', 'oracle', 'mongodb', 'network_device', 'security_device', 'business_app', 'terminal', 'database', 'cloud', 'industrial', 'mobile', 'iot'];
+// 下拉值保存的是内部设备键，label 才显示中文；不允许手输，避免把中文名当键写进库。
+const deviceOptions = PRIMARY_DEVICE_KEYS;
 
 // vue-tsc 不把 <el-dialog> 渲染分支内的模板引用计入使用分析（会误报 TS6133），
 // 这里做一次显式引用，语义不变。
-void [domainOptions, deviceOptions, saveEdit];
+void [domainOptions, deviceOptions, levelOptions, levelLabel, matchLabel, matchTagType, saveEdit];
 
 async function loadRecords() {
   const res = await window.api.checkpoint.list(keyword.value.trim());
@@ -208,9 +253,10 @@ function openEdit(row: any) {
     controlPoint: row.controlPoint || '',
     requirement: row.requirement || '',
     resultTemplate: row.resultTemplate || '',
-    interpretation: row.interpretation || '',
+    judgmentCriteria: row.judgmentCriteria || '',
+    standardType: row.standardType || '',
     deviceKey: row.deviceKey || '',
-    catalogNo: row.catalogNo || '',
+    levels: levelRange(row.minLevel, row.maxLevel),
   };
   // 回显时把数组还原成逐行文本，便于编辑
   checkpointsText.value = (row.checkpoints || []).join('\n');
@@ -218,9 +264,10 @@ function openEdit(row: any) {
 }
 
 async function saveEdit() {
-  if (!editForm.value.requirement.trim()) { ElMessage.warning('测评项不能为空'); return; }
+  if (!editForm.value.requirement.trim()) { ElMessage.warning('控制项不能为空'); return; }
   const points = splitPoints(checkpointsText.value.replace(/\n/g, '；'));
-  if (!points.length || !points[0]) { ElMessage.warning('测评方法不能为空'); return; }
+  if (!points.length || !points[0]) { ElMessage.warning('检查方法不能为空'); return; }
+  const levels = (editForm.value.levels || []).map(Number).filter((n: number) => n >= 2 && n <= 4).sort((a: number, b: number) => a - b);
   saving.value = true;
   try {
     // 编辑表单是普通字面量对象（非响应式表格行），但保险起见同样做纯数据转换再传 IPC
@@ -230,8 +277,10 @@ async function saveEdit() {
       controlPoint: editForm.value.controlPoint || null,
       checkpoints: points,
       resultTemplate: editForm.value.resultTemplate || null,
-      interpretation: editForm.value.interpretation || null,
-      catalogNo: editForm.value.catalogNo || null,
+      judgmentCriteria: editForm.value.judgmentCriteria || null,
+      standardType: editForm.value.standardType || null,
+      minLevel: levels.length ? levels[0] : 2,
+      maxLevel: levels.length ? levels[levels.length - 1] : 4,
     }));
     const res = await window.api.checkpoint.update(payload);
     if (res.success && res.data?.ok) {
@@ -239,7 +288,7 @@ async function saveEdit() {
       editVisible.value = false;
       await Promise.all([loadStats(), loadRecords()]);
     } else if (res.data?.reason === 'conflict') {
-      ElMessage.error('保存失败：与另一条记录的「安全层面+控制点+测评项+设备」重复');
+      ElMessage.error('保存失败：与另一条记录的「安全层面+控制点+控制项+设备+适用等级」重复');
     } else if (res.data?.reason === 'not_found') {
       ElMessage.error('记录不存在，可能已被删除'); await loadRecords();
     } else {
@@ -355,7 +404,11 @@ async function clearAll() {
     await ElMessageBox.confirm(`确定清空全部 ${stats.value.total} 条测评点吗？此操作不可恢复。`, '清空知识库', { type: 'warning' });
   } catch { return; }
   const res = await window.api.checkpoint.clear();
-  if (res.success) { ElMessage.success('已清空'); await loadStats(); }
+  if (res.success) {
+    ElMessage.success('已清空');
+    // 清空会同时影响统计与已导入列表，两处都要刷新，否则列表仍显示已删除的记录。
+    await Promise.all([loadStats(), loadRecords()]);
+  }
 }
 
 onMounted(async () => { await loadStats(); await loadRecords(); });

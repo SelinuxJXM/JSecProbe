@@ -10,6 +10,7 @@ import type {
   MajorRiskSummary,
   MajorRiskSavePayload,
   MajorRiskCatalogItem,
+  MajorRiskApplyMatchPayload,
   MajorRiskVerdict,
 } from '../../shared/types';
 import { wrap } from '../utils/ipc-wrapper';
@@ -79,6 +80,10 @@ function toRow(issue: any, analysis: any | undefined, assetName?: string): Major
     analyzedAt: analysis?.analyzedAt || undefined,
     reviewedAt: analysis?.reviewedAt || undefined,
     source: analysis?.source === 'ai' ? 'ai' : 'manual',
+    matchStatus: analysis?.matchStatus === 'matched' || analysis?.matchStatus === 'unmatched'
+      ? analysis.matchStatus : undefined,
+    matchReason: analysis?.matchReason || undefined,
+    matchedAt: analysis?.matchedAt || undefined,
   };
 }
 
@@ -119,6 +124,9 @@ function buildSummary(rows: MajorRiskRow[], catalogCount: number): MajorRiskSumm
     major: rows.filter(r => r.verdict === 'major').length,
     nonMajor: rows.filter(r => r.verdict === 'non_major').length,
     catalogCount,
+    identified: rows.filter(r => !!r.matchStatus).length,
+    matched: rows.filter(r => r.matchStatus === 'matched').length,
+    unmatched: rows.filter(r => r.matchStatus === 'unmatched').length,
   };
 }
 
@@ -314,6 +322,99 @@ export function registerMajorRiskHandlers(): void {
     ));
   }, { moduleName: 'majorRisk' }));
 
+  /**
+   * 第一阶段识别结果落库：只写 match_* 与清单快照，三要素与最终判定一律清空，
+   * 强制用户走第二阶段复核；重复识别会覆盖旧的识别与判定（前端必须先确认）。
+   */
+  ipcMain.handle('majorRisk:applyMatch', wrap(async (_event, raw: MajorRiskApplyMatchPayload) => {
+    const db = getDb();
+    const projectId = textOf(raw?.projectId).trim();
+    if (!projectId) throw new Error('缺少项目ID');
+    const incoming = Array.isArray(raw?.results) ? raw.results : [];
+    if (incoming.length === 0) throw new Error('没有可应用的识别结果');
+
+    // 同一 issueId 多次出现时以最后一条为准，避免批量结果重复写入
+    const byIssue = new Map<string, { matched: boolean; catalogId: string; catalogTitle: string; reason: string }>();
+    for (const item of incoming) {
+      const issueId = textOf(item?.issueId).trim();
+      if (!issueId) continue;
+      byIssue.set(issueId, {
+        matched: item.matched === true,
+        catalogId: textOf(item.catalogId).trim(),
+        catalogTitle: textOf(item.catalogTitle).trim(),
+        reason: textOf(item.reason).trim(),
+      });
+    }
+    const issueIds = [...byIssue.keys()];
+    if (issueIds.length === 0) throw new Error('识别结果中没有有效的问题ID');
+
+    // 归属校验：只处理本项目名下的问题，禁止跨项目写入
+    const ownedRows = await db.select({ id: schema.issues.id })
+      .from(schema.issues)
+      .where(and(eq(schema.issues.projectId, projectId), inArray(schema.issues.id, issueIds)));
+    const owned = new Set(ownedRows.map(r => r.id));
+    if (owned.size === 0) throw new Error('识别结果中的问题均不属于当前系统');
+
+    const catalogIds = [...new Set(
+      [...byIssue.values()].filter(r => r.matched && r.catalogId).map(r => r.catalogId),
+    )];
+    const catalogTitles = new Map<string, string>();
+    if (catalogIds.length > 0) {
+      const catalogs = await db.select({
+        id: schema.majorRiskCatalog.id, title: schema.majorRiskCatalog.title,
+      }).from(schema.majorRiskCatalog).where(inArray(schema.majorRiskCatalog.id, catalogIds));
+      catalogs.forEach(c => catalogTitles.set(c.id, c.title));
+    }
+
+    const now = new Date().toISOString();
+    let applied = 0;
+    let matched = 0;
+    let unmatched = 0;
+    db.transaction((tx) => {
+      for (const [issueId, item] of byIssue) {
+        if (!owned.has(issueId)) continue;
+        // 命中必须带真实存在的清单编号；编号失效一律按未命中处理
+        const catalogId = item.matched && catalogTitles.has(item.catalogId) ? item.catalogId : '';
+        const isMatched = !!catalogId;
+        const values = {
+          projectId,
+          issueId,
+          matchStatus: isMatched ? 'matched' : 'unmatched',
+          matchReason: item.reason.slice(0, 1200) || null,
+          matchedAt: now,
+          catalogId: catalogId || null,
+          catalogTitle: isMatched ? (item.catalogTitle || catalogTitles.get(catalogId) || '') : null,
+          relevance: null,
+          severity: null,
+          frequency: null,
+          verdict: 'pending',
+          conclusion: null,
+          analyst: null,
+          analyzedAt: null,
+          reviewedAt: null,
+          source: 'ai',
+          updatedAt: now,
+        };
+        const existing = tx.select().from(schema.majorRiskAnalysis)
+          .where(eq(schema.majorRiskAnalysis.issueId, issueId)).get();
+        if (existing) {
+          tx.update(schema.majorRiskAnalysis).set(values)
+            .where(eq(schema.majorRiskAnalysis.id, existing.id)).run();
+        } else {
+          tx.insert(schema.majorRiskAnalysis).values({
+            id: randomUUID(),
+            ...values,
+            createdAt: now,
+          }).run();
+        }
+        applied++;
+        if (isMatched) matched++;
+        else unmatched++;
+      }
+    });
+    return { applied, matched, unmatched };
+  }, { moduleName: 'majorRisk' }));
+
   // ---- 导出 Excel ----
   ipcMain.handle('majorRisk:exportExcel', wrap(async (_event, projectId: string) => {
     const db = getDb();
@@ -321,6 +422,8 @@ export function registerMajorRiskHandlers(): void {
     const project = await db.query.projects.findFirst({ where: eq(schema.projects.id, projectId) });
     const projectName = project?.name || '未知项目';
     const { list } = await loadRows(projectId);
+    // 与页面口径一致：只导出第一阶段命中的问题；历史数据（尚未跑识别但已判定）保留导出
+    const exportRows = list.filter(r => r.matchStatus === 'matched' || (!r.matchStatus && r.verdict !== 'pending'));
 
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('重大风险隐患识别与分析');
@@ -332,6 +435,7 @@ export function registerMajorRiskHandlers(): void {
       { header: '控制点', key: 'controlPoint', width: 16 },
       { header: '初判等级', key: 'riskLevel', width: 11 },
       { header: '命中清单条目', key: 'catalogTitle', width: 30 },
+      { header: '匹配依据', key: 'matchReason', width: 50 },
       { header: '相关性', key: 'relevance', width: 50 },
       { header: '严重性', key: 'severity', width: 50 },
       { header: '高发性', key: 'frequency', width: 50 },
@@ -346,7 +450,7 @@ export function registerMajorRiskHandlers(): void {
     });
     headerRow.height = 30;
 
-    list.forEach((r, index) => {
+    exportRows.forEach((r, index) => {
       const row = worksheet.addRow({
         index: index + 1,
         issueTitle: r.issueTitle,
@@ -355,6 +459,7 @@ export function registerMajorRiskHandlers(): void {
         controlPoint: r.controlPoint,
         riskLevel: `${LEVEL_LABEL[r.riskLevel] || '中'}风险`,
         catalogTitle: r.catalogTitle || '',
+        matchReason: r.matchReason || '',
         relevance: r.relevance || '',
         severity: r.severity || '',
         frequency: r.frequency || '',
@@ -366,7 +471,7 @@ export function registerMajorRiskHandlers(): void {
       row.eachCell((cell, colNumber) => {
         styleCell(cell, {
           bgColor: index % 2 === 1 ? 'FFF7F9FC' : undefined,
-          alignH: [1, 6, 11].includes(colNumber) ? 'center' : 'left',
+          alignH: [1, 6, 12].includes(colNumber) ? 'center' : 'left',
           alignV: 'middle',
           border: 'thin',
         });

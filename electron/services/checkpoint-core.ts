@@ -83,25 +83,59 @@ export function toDomainKey(raw: string): string {
 }
 
 /**
+ * 从指导书文件名 / sheet 名 / 显式「适用等级」列解析适用等级区间。
+ * 识别不到按 2~4（通用）处理，保证历史数据与手工模板仍可被任意等级召回。
+ * 兼容「二级」「三级」「二、三级」「二三级」「2级」等写法。
+ */
+export function parseLevelRange(...parts: Array<string | null | undefined>): { minLevel: number; maxLevel: number } {
+  const raw = parts.filter(Boolean).map(p => String(p)).join(' ');
+  const normalized = raw
+    .replace(/([二三四])\s*[、,，]\s*(?=[二三四]级)/g, '$1级')
+    .replace(/([二三四])(?=[二三四]级)/g, '$1级');
+  const cn: Record<string, number> = { 二: 2, 三: 3, 四: 4 };
+  const found = new Set<number>();
+  for (const m of normalized.matchAll(/([二三四])\s*级/g)) found.add(cn[m[1]]);
+  for (const m of normalized.matchAll(/([234])\s*级/g)) found.add(Number(m[1]));
+  if (!found.size) return { minLevel: 2, maxLevel: 4 };
+  return { minLevel: Math.min(...found), maxLevel: Math.max(...found) };
+}
+
+export { formatLevelRange } from '../../shared/checkpoint-level';
+
+/** 条目是否适用于项目等级；未指定等级时不限制（兼容历史调用） */
+export function levelApplies(row: { minLevel?: number | null; maxLevel?: number | null }, level?: number): boolean {
+  if (level === undefined || level === null) return true;
+  const min = Number(row.minLevel) || 2;
+  const max = Number(row.maxLevel) || 4;
+  return min <= level && level <= max;
+}
+
+/** 等级区间宽度：同分召回时优先更专用的条目（三级专用 > 二三级共用 > 通用） */
+export function levelRangeWidth(row: { minLevel?: number | null; maxLevel?: number | null }): number {
+  return (Number(row.maxLevel) || 4) - (Number(row.minLevel) || 2);
+}
+
+/**
  * 设备类型 key：从 sheet 名或 ObjectType/RelatedAssets 提取。
  * 返回 '' 表示通用（物理/管理/通信网络/区域边界这类与设备无关的条款）。
  */
 /**
  * S2：资产分类 id（shared/asset-categories.ts）→ 指导书设备键的显式映射。
  * 分类 id 与指导书 sheet 名是两套词表，必须显式桥接，否则 toDeviceKey 返回 '' 导致设备召回全断。
- * server_storage 依赖 os 二次细分（Linux/Windows），由 toDeviceKey 的 os 参数处理。
+ * server_storage 不再按 OS 细分：导入文件与召回必须使用同一个键，否则服务器类测评点召不回。
  */
 const ASSET_CATEGORY_TO_DEVICE: Readonly<Record<string, string>> = {
+  // 与系统构成前 8 类资产分类一一对应，AI 召按同一套键进行
+  machine_room: 'machine_room',
+  network_boundary: 'network_boundary',
   network_device: 'network_device',
   security_device: 'security_device',
+  server_storage: 'server_storage',
+  management_platform: 'management_platform',
   business_app: 'business_app',
   terminal: 'terminal',
-  data_resource: 'database',
-  // 以下分类与设备无关，指导书条目多为通用，返回 '' 走通用召回
-  server_storage: '',
-  machine_room: '',
-  network_boundary: '',
-  management_platform: '',
+  // 数据资源类条款作用于数据本身，不绑定具体设备，走通用召回
+  data_resource: '',
   sys_doc: '',
   other_asset: '',
   crypto_product: '',
@@ -109,6 +143,14 @@ const ASSET_CATEGORY_TO_DEVICE: Readonly<Record<string, string>> = {
 };
 
 const DEVICE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  // 系统构成的 8 类资产名称优先识别，保证导入文件与召回使用同一套键
+  [/管理机房|机房/i, 'machine_room'],
+  [/区域边界|网络边界/i, 'network_boundary'],
+  [/系统管理平台|管理平台/i, 'management_platform'],
+  [/应用系统|业务应用/i, 'business_app'],
+  [/终端|工作站/i, 'terminal'],
+  [/安全设备/i, 'security_device'],
+  [/网络设备/i, 'network_device'],
   [/nginx/i, 'nginx'],
   [/tomcat/i, 'tomcat'],
   [/mysql/i, 'mysql'],
@@ -119,12 +161,8 @@ const DEVICE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/防火墙|firewall/i, 'firewall'],
   [/路由器|router/i, 'router'],
   [/交换机|switch/i, 'switch'],
-  // S2：网络设备与安全设备拆开，避免防火墙/路由器条目串味
-  [/安全设备/i, 'security_device'],
-  [/网络设备/i, 'network_device'],
-  [/应用系统|业务应用/i, 'business_app'],
-  [/终端|工作站/i, 'terminal'],
   [/数据库/i, 'database'],
+  [/服务器[\/／-]?存储设备|服务器|存储/i, 'server_storage'],
   [/中间件/i, 'middleware'],
   [/云计算|云平台/i, 'cloud'],
   [/工控|工业控制/i, 'industrial'],
@@ -133,23 +171,16 @@ const DEVICE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /**
- * 设备类型 key：支持三种输入——①资产分类 id（network_device 等）；②中文名/sheet 名（网络设备、Linux）；③产品名。
- * os 参数用于 server_storage 的二次细分（Linux/Windows）。
- * 返回 '' 表示通用（物理/管理/通信网络这类与设备无关的条款）。
+ * 设备类型 key：支持三种输入——①资产分类 id（与系统构成一致）；②中文名/sheet 名（管理机房、服务器/存储设备等）；③产品名。
+ * os 仅用于无法从分类判定时的兜底，不再把 server_storage 细分成 linux/windows——
+ * 否则导入文件写「服务器/存储设备」而召回按 linux 查，会匹配不上。
+ * 返回 '' 表示通用（数据资源、管理类条款等与具体设备无关的内容）。
  */
 export function toDeviceKey(raw: string | undefined | null, os?: string | null): string {
   const t = String(raw || '').trim();
   if (!t) return '';
   // ① 资产分类 id 精确映射
-  if (t in ASSET_CATEGORY_TO_DEVICE) {
-    const mapped = ASSET_CATEGORY_TO_DEVICE[t];
-    // server_storage 用 os 细分
-    if (t === 'server_storage' && os) {
-      const osKey = toDeviceKey(os);
-      if (osKey) return osKey;
-    }
-    return mapped;
-  }
+  if (t in ASSET_CATEGORY_TO_DEVICE) return ASSET_CATEGORY_TO_DEVICE[t];
   // ② 中文名 / 产品名规则
   for (const [re, key] of DEVICE_RULES) if (re.test(t)) return key;
   // ③ os 兜底（当 raw 是分类 id 但已处理，或 raw 是操作系统名）
@@ -180,21 +211,31 @@ export interface CheckpointUpdateInput {
   controlPoint?: string | null;
   requirement?: string;
   checkpoints?: string[];
-  interpretation?: string | null;
+  judgmentCriteria?: string | null;
+  standardType?: string | null;
   resultTemplate?: string | null;
-  catalogNo?: string | null;
   deviceKey?: string;
+  minLevel?: number;
+  maxLevel?: number;
 }
 export type CheckpointUpdateDecision =
   | { ok: true; values: Record<string, any>; semanticKey: string }
   | { ok: false; reason: 'empty_requirement' | 'empty_checkpoints'; duplicateOf?: undefined };
 
+/** 等级输入归一：非法值回退旧值（或默认 2），避免 UI 传入脏数据导致召回范围错乱。 */
+function normalizeLevel(value: unknown, fallback: unknown): number {
+  const n = Number(value);
+  if (Number.isFinite(n) && n >= 2 && n <= 4) return Math.round(n);
+  const f = Number(fallback);
+  return Number.isFinite(f) && f >= 2 && f <= 4 ? Math.round(f) : 2;
+}
+
 export function resolveCheckpointUpdate(
   existing: {
     id: string; semanticKey: string; deviceKey: string;
     domain?: string | null; controlPoint?: string | null; requirement: string;
-    checkpoints?: string; interpretation?: string | null; resultTemplate?: string | null;
-    catalogNo?: string | null;
+    checkpoints?: string; judgmentCriteria?: string | null; standardType?: string | null;
+    resultTemplate?: string | null; minLevel?: number; maxLevel?: number;
   },
   input: CheckpointUpdateInput,
 ): CheckpointUpdateDecision {
@@ -211,6 +252,9 @@ export function resolveCheckpointUpdate(
   const controlPoint = input.controlPoint !== undefined ? (input.controlPoint || null) : (existing.controlPoint ?? null);
   const deviceKey = input.deviceKey !== undefined ? input.deviceKey : existing.deviceKey;
   const semanticKey = buildSemanticKey(domain || '', controlPoint || '', requirement);
+  let minLevel = normalizeLevel(input.minLevel, existing.minLevel ?? 2);
+  let maxLevel = normalizeLevel(input.maxLevel, existing.maxLevel ?? 4);
+  if (minLevel > maxLevel) [minLevel, maxLevel] = [maxLevel, minLevel];
 
   // 未传 checkpoints 时保留原值
   let checkpointsJson = JSON.stringify(newPoints || []);
@@ -228,9 +272,10 @@ export function resolveCheckpointUpdate(
       domain, controlPoint, requirement,
       semanticKey, deviceKey,
       checkpoints: checkpointsJson,
-      interpretation: input.interpretation !== undefined ? (input.interpretation || null) : existing.interpretation ?? null,
+      judgmentCriteria: input.judgmentCriteria !== undefined ? (input.judgmentCriteria || null) : existing.judgmentCriteria ?? null,
+      standardType: input.standardType !== undefined ? (input.standardType || null) : existing.standardType ?? null,
       resultTemplate: input.resultTemplate !== undefined ? (input.resultTemplate || null) : existing.resultTemplate ?? null,
-      catalogNo: input.catalogNo !== undefined ? (input.catalogNo || null) : existing.catalogNo ?? null,
+      minLevel, maxLevel,
     },
   };
 }
@@ -258,17 +303,18 @@ export function batchCheckpointBudget(itemCount: number): { maxPoints: number; m
 }
 
 /** 列名同义词归一：识别表头属于哪个语义字段 */
-export type HeaderField = 'seq' | 'domain' | 'controlPoint' | 'requirement' | 'checkpoints' | 'resultTemplate' | 'interpretation' | 'catalogNo' | 'deviceType' | 'remark';
+export type HeaderField = 'seq' | 'domain' | 'controlPoint' | 'requirement' | 'checkpoints' | 'judgmentCriteria' | 'standardType' | 'resultTemplate' | 'deviceType' | 'level' | 'remark';
 const HEADER_SYNONYMS: ReadonlyArray<readonly [HeaderField, RegExp]> = [
   ['seq', /^序号$/],
   ['domain', /^(安全层面|类别|层面)$/],
   ['controlPoint', /^(控制点|安全控制点|类)$/],
-  ['requirement', /^(测评项|安全要求|基本要求项|控制项)$/],
-  ['checkpoints', /^(测评方法|测评要求)$/],
+  ['requirement', /^(测评项|控制项|安全要求|基本要求项)$/],
+  ['checkpoints', /^(检查方法|测评方法|测评要求)$/],
+  ['judgmentCriteria', /^判断标准$/],
+  ['standardType', /^标准类型$/],
   ['resultTemplate', /^(预期结果|结果记录|现场记录|预期结果或主要证据)$/],
-  ['interpretation', /^要求解读$/],
-  ['catalogNo', /^(testitemnumber|标准条款号|条款号)$/i],
   ['deviceType', /^(objecttype|relatedassets|设备类型|对象类型)$/i],
+  ['level', /^(适用等级|保护等级|测评等级|等级)$/],
   ['remark', /^(备注|说明)$/],
 ];
 /** 返回 列号(1-based) → 字段 的映射；未识别的列忽略 */

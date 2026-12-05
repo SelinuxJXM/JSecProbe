@@ -107,7 +107,10 @@ describe('等待报活接线反漂移', () => {
   it('主进程批量与单条都走公共心跳，单条带 scope 且不污染轮询单例', () => {
     const source = readSource('electron/ipc/ai.ipc.ts');
     expect(source).toContain("scope: 'single'");
-    expect(source.match(/startWaitHeartbeat\(/g)).toHaveLength(2);
+    // 3 处：批量常规心跳、单条心跳、上下文超限降级后重开的心跳。
+    // 第三处必须先停旧心跳再重开，否则降级提示会被旧心跳的 message 覆盖。
+    expect(source.match(/startWaitHeartbeat\(/g)).toHaveLength(3);
+    expect(source).toContain("label: '精简证据后重试'");
     expect(source).toContain("event.sender.send('ai:progress', data)");
   });
 

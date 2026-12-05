@@ -2,7 +2,11 @@ import { ref, computed, nextTick, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { parseAiCompliance } from '../../../../shared/assessment-result';
 import { requirementTextMatches } from '../utils/requirement-match';
-import { stripVerdictTail } from '../utils/conclusion-clean';
+import {
+  stripVerdictTail,
+  buildUnimplementedConclusion,
+  fillMissingBatchResults,
+} from '../utils/conclusion-clean';
 
 /**
  * 从可能被截断 / 夹杂说明文字的 AI 返回中，救回 {"results":[...]} 里
@@ -187,7 +191,7 @@ export function mergeAttachedFilesIntoEvidence(evidence: string, files: string[]
  */
 export function extractFileNameFromAttached(attached: string): string {
   return String(attached || '')
-    .replace(/^\s*(?:截图|文档|图片|文件)\s*[:：]\s*/, '')
+    .replace(/^\s*(?:证据文件|截图|文档|图片|文件)\s*[:：]\s*/, '')
     .trim()
     .split(/[\\/]/).pop() || '';
 }
@@ -296,6 +300,8 @@ interface UseAiAnalysisOptions {
   domainId?: string | undefined;
   /** 当前选中的测评项 ID（用于从 DB 精准反推标准 + 条款） */
   currentItemId?: string | undefined;
+  /** 项目等保等级，用于测评点知识库按适用等级召回 */
+  level?: number | undefined;
 }
 
 /**
@@ -303,7 +309,7 @@ interface UseAiAnalysisOptions {
  * 提取自 onsite-verification/index.vue 的 AI 分析相关逻辑
  */
 export function useAiAnalysis(options: UseAiAnalysisOptions) {
-  const { tableRows, saveAllRows, projectId, standardId, domainId, currentItemId } = options;
+  const { tableRows, saveAllRows, projectId, standardId, domainId, currentItemId, level } = options;
   // projectId 用于把 AI 判定的关联文件落盘到测评项附件目录
 
   // AI配置（用于获取OCR预处理设置）
@@ -513,7 +519,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
                 failedDocs.push(`${doc.name}（${doc.error}）`);
                 continue;
               }
-              docTextContent += `\n=== 文档：${doc.name} ===\n${doc.content}\n`;
+              docTextContent += `\n=== 证据文件：${doc.name} ===\n${doc.content}\n`;
             }
             if (failedDocs.length > 0) {
               ElMessage.warning(`部分文档未能读取，已跳过：${failedDocs.join('；')}`);
@@ -535,9 +541,11 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
         standardId: row.standardId || standardId,
         itemId: row.itemId || currentItemId,
         domain: row.domainId || domainId,
-        // S2：测评点召回——资产类别 + 操作系统共同决定设备键（server_storage 靠 os 分 Linux/Windows）
+        // S2：测评点召回——资产类别决定设备键；os 仅在类别缺失时兜底（服务器不再细分 Linux/Windows）
         assetCategory: row.assetCategory || row.category || undefined,
         assetOs: row.assetOs || undefined,
+        assetName: row.assetName || undefined,
+        level,
       };
 
       // 更新步骤提示
@@ -706,7 +714,15 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
     // 测评结论只取 AI 正文。历史版本会把「逐点核查」结果附在结论末尾，
     // 该内容用户不需要，且会随结论进入报告；AI 若自行输出了【逐点核查】段也一并剥离。
     // 再剥除句尾"判定为符合/部分符合/不符合"等判定复述（判定已由 compliance 字段承载）。
-    row.conclusion = stripVerdictTail(String(result.conclusion || '').split('\n【逐点核查】')[0].trim());
+    let conclusion = stripVerdictTail(String(result.conclusion || '').split('\n【逐点核查】')[0].trim());
+    // AI 明确表示未找到证据、或正文为空时，按"未实现"落记录，不留空、不编造。
+    // 判定同步改为不符合：正文的"未实现"是事实描述，compliance 仍走既有枚举。
+    const noEvidence = /无相关证据|没有相关证据|未找到相关证据|未见相关证据/.test(String(result.actualOutput || ''));
+    if (!conclusion || noEvidence) {
+      conclusion = buildUnimplementedConclusion(row.assetName);
+      row.compliance = 'nonconform';
+    }
+    row.conclusion = conclusion;
 
     if (result.keyEvidencePoints && result.keyEvidencePoints.length > 0) {
       const normalize = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -900,6 +916,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
           domain: row.domainId || domainId || undefined,
           assetCategory: row.assetCategory || row.category || undefined,
           assetOs: row.assetOs || undefined,
+          assetName: row.assetName || undefined,
         }));
       const imagePaths = batchFiles.value.filter(f => f.fileType === 'image').map(s => s.path);
       const docFiles = batchFiles.value.filter(f => f.fileType === 'pdf' || f.fileType === 'word');
@@ -948,6 +965,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
       }
       const mergedResults: any[] = [];
       let anyPartial = false;
+      let unimplementedFallbackCount = 0;
       let lastBatchError: any = null;
       let lastBatchMessage = '';
       // 批次元数据写入进度状态，供弹窗显示"第 X/Y 批 · 共 N 项"
@@ -966,12 +984,13 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
           current: ci * BATCH_CHUNK_SIZE,
           total: items.length,
         };
-        stageHint(`正在提交给AI分析（${chunks[ci].length} 项 / ${imagePaths.length} 张截图）...`, 5);
+        stageHint(`正在提交给AI分析（${chunks[ci].length} 项 / ${imagePaths.length} 个证据文件）...`, 5);
         const batchRes = await window.api.ai.batchAnalyzeScreenshots({
           items: chunks[ci],
           screenshots: imagePaths,
           documents: docContents,
           ocrPreprocess: Boolean(aiConfig.value?.ocrPreprocess),
+          level,
         });
         if (!batchRes.success || !batchRes.data) {
           lastBatchError = batchRes.error || null;
@@ -979,11 +998,21 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
           break;
         }
         const parsed = parseBatchAiContent(batchRes.data.content);
-        if (parsed.results.length > 0) {
-          mergedResults.push(...parsed.results);
+        // AI 只返回"匹配上"的测评项时，漏掉的项也必须留记录：按未实现补齐。
+        // 但整批解析失败（零结果）或 partial（JSON 损坏后逐对象救回，即输出被截断）
+        // 都属于解析/输出故障，不是"证据里没看到"，不能补成未实现——
+        // 否则会把故障伪装成业务结论，用户据此误判测评项真的没实现。
+        const chunkResults = parsed.results.length > 0 && !parsed.partial
+          ? fillMissingBatchResults(chunks[ci], parsed.results)
+          : parsed.results;
+        unimplementedFallbackCount += chunkResults.filter(r => (r as any).__unimplementedFallback).length;
+        if (chunkResults.length > 0) {
+          mergedResults.push(...chunkResults);
           if (parsed.partial) anyPartial = true;
         } else if (parsed.error) {
           lastBatchError = parsed.error;
+          // 同步提示文案：否则上方 mergedResults 分支会拼出「部分批次未完成：。」的空提示
+          lastBatchMessage = String(parsed.error) || 'AI返回结果解析失败';
           console.error(`[batchAiAnalyze] 第 ${ci + 1}/${chunks.length} 批 JSON解析失败:`, parsed.error);
           console.error('[batchAiAnalyze] AI返回诊断:', {
             length: batchRes.data.content.length,
@@ -995,7 +1024,11 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
 
       if (mergedResults.length > 0) {
         const results = mergedResults;
-        if (anyPartial) {
+        if (lastBatchError) {
+          // 某批失败（含上下文超限降级后仍失败）：明确告知用户，别让他以为全批都成功了。
+          // 后端三档都超限时返回的 message 已是中文可操作提示。
+          ElMessage.warning(`部分批次未完成：${lastBatchMessage}。已保留前面批次的 ${results.length} 条结果，请精简证据后重试剩余项`);
+        } else if (anyPartial) {
           ElMessage.warning(`AI 输出不完整（疑似被截断），已保留可解析的 ${results.length} 条结果；其余测评项未回填，请重试或减少单次批量条数`);
         }
         // 用 Set 去重：AI 可能对同一 itemId 返回多条结果
@@ -1034,6 +1067,13 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
           let conclusion = stripVerdictTail(String(result.conclusion || '').split('\n【逐点核查】')[0].trim());
           // 逐点核查结果不再拼进结论（用户不需要该内容）；覆盖率仅在前端作提示，不落库
           // 句尾判定复述一并剥除（判定已由 compliance 字段承载）
+          // 与单条分析口径一致：AI 没写正文，或明确说无相关证据时，按"未实现"落记录，
+          // 不留空、不编造；判定同步改为不符合。
+          const noEvidence = /无相关证据|没有相关证据|未找到相关证据|未见相关证据/.test(String(result.actualOutput || ''));
+          if (!conclusion || noEvidence) {
+            conclusion = buildUnimplementedConclusion(row.assetName);
+            row.compliance = 'nonconform';
+          }
           if (conclusion) {
             row.conclusion = conclusion;
             changed = true;
@@ -1077,7 +1117,10 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
             ? `（已自动纠正 ${correctedItems.size} 条条款错配，请留意核对）`
             : '';
           const attachedHint = totalAttached > 0 ? `，关联 ${totalAttached} 个附件` : '';
-          ElMessage.success(`AI分析完成，已自动填入并保存 ${changedRows.size} 条测评记录${attachedHint}${correctedHint}`);
+          const unimplementedHint = unimplementedFallbackCount > 0
+            ? `，其中 ${unimplementedFallbackCount} 条未找到证据已按未实现记录`
+            : '';
+          ElMessage.success(`AI分析完成，已自动填入并保存 ${changedRows.size} 条测评记录${attachedHint}${unimplementedHint}${correctedHint}`);
         } else {
           console.error('[batchAiAnalyze] 回填保存失败，脏数据已保留');
           ElMessage.error(`已填入 ${changedRows.size} 条测评记录，但保存失败；内容仍在表格中，请点击「保存」重试后再切换页面`);

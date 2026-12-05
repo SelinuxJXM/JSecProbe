@@ -30,6 +30,10 @@
           <span class="pill-num">5</span>
           重大风险隐患
         </div>
+        <div class="phase-pill" @click="goToPhase('report')">
+          <span class="pill-num">6</span>
+          项目报告
+        </div>
       </div>
     </div>
 
