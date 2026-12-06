@@ -4384,6 +4384,8 @@ export function registerAIHandlers(): void {
       currentBatch?: number;
       totalBatches?: number;
       batchLabels?: string[];
+      batchAssetCounts?: number[];
+      identifiedCount?: number;
     }) => {
       try { _e.sender.send('ai:assetIdentifyProgress', data); } catch (innerErr: any) {
         log.warn('[ai:identifyAssets] 发送进度失败:', innerErr.message);
@@ -4486,6 +4488,8 @@ export function registerAIHandlers(): void {
         if (plan.docEnd > plan.docStart) parts.push(`文档 ${plan.docStart + 1}-${plan.docEnd}`);
         return parts.length > 0 ? parts.join('、') : '系统描述';
       });
+      // 每批识别出的资产数（索引对应批次），供前端逐批清单展示产出；失败批保持 0
+      const batchAssetCounts: number[] = new Array(totalBatches).fill(0);
       // Planning 阶段：让前端提前知道总批数与每批内容，用于渲染逐批进度清单
       sendProgress({
         stage: 'planning',
@@ -4494,6 +4498,8 @@ export function registerAIHandlers(): void {
         currentBatch: 0,
         totalBatches,
         batchLabels,
+        batchAssetCounts: [...batchAssetCounts],
+        identifiedCount: 0,
       });
       // 超时按单批规模估算（每批最多 5 张图/2 份文档），而非全部附件
       const dynamicTimeout = calculateTimeout(1, IMAGE_BATCH_SIZE, IMAGE_BATCH_SIZE * 1024, privacyMode);
@@ -4504,6 +4510,8 @@ export function registerAIHandlers(): void {
         const batchImagePaths = validatedImages.slice(plan.imageStart, plan.imageEnd);
         const batchDocs = documentPathsInput.slice(plan.docStart, plan.docEnd);
         const basePercent = 10 + Math.round((batchIdx / totalBatches) * 70);
+        // 批次开始前已去重累积的资产数，用于计算本批新增产出
+        const batchAssetsBefore = allAssets.length;
 
         // 本批图片：OCR 文字 + base64 编码（按批隔离，避免一次性处理过多图片导致输入过载）
         const imageBlocks: any[] = [];
@@ -4596,11 +4604,13 @@ export function registerAIHandlers(): void {
 
         sendProgress({
           stage: 'sending',
-          message: `正在提交第 ${batchIdx + 1}/${totalBatches} 批给AI...`,
+          message: `第 ${batchIdx + 1}/${totalBatches} 批已提交 AI，正在等待识别结果（此步骤耗时较长，请稍候）...`,
           percent: basePercent + 10,
           currentBatch: batchIdx + 1,
           totalBatches,
           batchLabels,
+          batchAssetCounts: [...batchAssetCounts],
+          identifiedCount: allAssets.length,
         });
 
         let runResult: any;
@@ -4653,6 +4663,18 @@ export function registerAIHandlers(): void {
             description: String(item.description || '').slice(0, 500),
           });
         }
+        // 逐批产出回传：前端据此在批次清单显示「本批 N 个」，并更新累计已识别数
+        batchAssetCounts[batchIdx] = allAssets.length - batchAssetsBefore;
+        sendProgress({
+          stage: 'sending',
+          message: `第 ${batchIdx + 1}/${totalBatches} 批识别完成，本批新增 ${batchAssetCounts[batchIdx]} 个资产`,
+          percent: basePercent + 18,
+          currentBatch: batchIdx + 1,
+          totalBatches,
+          batchLabels,
+          batchAssetCounts: [...batchAssetCounts],
+          identifiedCount: allAssets.length,
+        });
       }
 
       // 全局上限：分批后每批最多出 50 个（提示词单批口径），10 份文档=5 批理论上限约 250，
@@ -4690,7 +4712,16 @@ export function registerAIHandlers(): void {
         log.warn('[ai:identifyAssets] 上传了图片但未识别出任何资产：请确认图片清晰、内容含可识别的资产/文档清单，或尝试开启 OCR 预处理');
       }
 
-      sendProgress({ stage: 'done', message: `识别完成，共 ${assets.length} 个资产`, percent: 100 });
+      sendProgress({
+        stage: 'done',
+        message: `识别完成，共 ${assets.length} 个资产`,
+        percent: 100,
+        currentBatch: totalBatches,
+        totalBatches,
+        batchLabels,
+        batchAssetCounts: [...batchAssetCounts],
+        identifiedCount: assets.length,
+      });
       return sanitize({
         success: true,
         data: { assets, warnings: docWarnings, truncated: anyTruncated, capped },

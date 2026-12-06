@@ -1297,7 +1297,7 @@ export interface ApiBridge {
     testModelConnection: (modelId: string) => Promise<IpcResponse<any>>;
     getProgress: () => Promise<IpcResponse<{ stage: string; message: string; percent: number; timestamp: number } | null>>;
     onAnalysisProgress: (callback: (data: { stage: string; message: string; percent: number; scope?: string }) => void) => () => void;
-    onAssetIdentifyProgress: (callback: (data: { stage: string; message: string; percent: number; currentBatch?: number; totalBatches?: number; batchLabels?: string[] }) => void) => () => void;
+    onAssetIdentifyProgress: (callback: (data: { stage: string; message: string; percent: number; currentBatch?: number; totalBatches?: number; batchLabels?: string[]; batchAssetCounts?: number[]; identifiedCount?: number }) => void) => () => void;
     /** 拓扑图分区分域识别（独立按钮，不触碰资产） */
     analyzeTopology: (params: { projectId?: string; systemName?: string; imagePaths?: string[] }) => Promise<IpcResponse<{ domains: Array<{ name: string; description: string }>; overview?: string; partial?: boolean }>>;
     onTopologyProgress: (callback: (data: { stage: string; message: string; percent: number }) => void) => () => void;
