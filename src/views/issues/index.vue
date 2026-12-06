@@ -412,6 +412,7 @@ import {
   Opportunity,
 } from '@element-plus/icons-vue';
 import type { Issue, IssueSummary } from '../../../shared/types';
+import { getSecurityDomainName as resolveDomainName, FALLBACK_DOMAIN_LABELS } from '../../../shared/domain-labels';
 import IssueAiAnalysis from './components/issue-ai-analysis.vue';
 import PageHint from '@/components/PageHint/index.vue';
 import { useProjectNav } from '@/composables/useProjectNav';
@@ -497,21 +498,9 @@ const batchOperating = ref(false); // 批量确认防重：接口耗时时禁止
 const batchNewStatus = ref('');
 
 // 改造：问题页安全域动态化（按项目标准加载；fallback 为国标十域）
-const FALLBACK_DOMAIN_ID_MAP: Record<string, { name: string; domainType?: string }> = {
-  'secure_physical': { name: '安全物理环境', domainType: 'national' },
-  'secure_communication': { name: '安全通信网络', domainType: 'national' },
-  'secure_boundary': { name: '安全区域边界', domainType: 'national' },
-  'secure_computing': { name: '安全计算环境', domainType: 'national' },
-  'secure_management': { name: '安全管理中心', domainType: 'national' },
-  'security_management': { name: '安全管理制度', domainType: 'national' },
-  'security_organization': { name: '安全管理机构', domainType: 'national' },
-  'security_personnel': { name: '安全管理人员', domainType: 'national' },
-  'security_construction': { name: '安全建设管理', domainType: 'national' },
-  'security_maintenance': { name: '安全运维管理', domainType: 'national' },
-};
-
 // 动态域元信息：id -> { name, domainType }（通过项目标准加载）
-const domainMetaMap = ref<Record<string, { name: string; domainType?: string }>>({ ...FALLBACK_DOMAIN_ID_MAP });
+// 兜底映射收敛至 shared/domain-labels，与风险分析页、后端导出共用同一份口径。
+const domainMetaMap = ref<Record<string, { name: string; domainType?: string }>>({ ...FALLBACK_DOMAIN_LABELS });
 
 // 安全域下拉列表（用于筛选）：名称列表，自动包含所有「项目已录入过问题的域」
 const domainList = computed<string[]>(() => {
@@ -548,11 +537,7 @@ function getIssueDomainId(domainName: string): string {
 }
 
 function getSecurityDomainName(domainId: string): string {
-  if (!domainId) return '-';
-  if (domainMetaMap.value[domainId]?.name) return domainMetaMap.value[domainId].name;
-  // 传入值本身就是中文名称（旧数据兼容）
-  if (Object.values(domainMetaMap.value).some(m => m?.name === domainId)) return domainId;
-  return domainId;
+  return resolveDomainName(domainId, domainMetaMap.value);
 }
 
 // 按项目标准动态加载域列表
@@ -565,7 +550,7 @@ async function loadDomainsForProject() {
     if (!stdId) return;
     const resp = await window.api.standard.getDomains(stdId);
     if (resp?.success && Array.isArray(resp.data)) {
-      const patch: Record<string, { name: string; domainType?: string }> = { ...FALLBACK_DOMAIN_ID_MAP };
+      const patch: Record<string, { name: string; domainType?: string }> = { ...FALLBACK_DOMAIN_LABELS };
       for (const d of resp.data) {
         if (d?.id) patch[d.id] = { name: d.name || d.id, domainType: d.domainType };
       }

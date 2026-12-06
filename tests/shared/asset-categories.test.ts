@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveAssetCategoryByName, resolveAssetCategoryFromSheet } from '../../shared/asset-categories';
+import { resolveAssetCategoryByName, resolveAssetCategoryFromSheet, normalizeAssetQuantity } from '../../shared/asset-categories';
 
 describe('资产分类解析（用户实锤 bug：业务应用系统串到管理平台）', () => {
   it('业务应用系统的各种 sheet 名变体都判为 business_app', () => {
@@ -35,5 +35,30 @@ describe('资产分类解析（用户实锤 bug：业务应用系统串到管理
   it('无法识别时返回 null，由调用方兜底', () => {
     expect(resolveAssetCategoryByName('')).toBeNull();
     expect(resolveAssetCategoryByName('zzz-unknown')).toBeNull();
+  });
+});
+
+describe('资产数量归一化（Excel 导入 NaN 导致整批失败）', () => {
+  it('合法数字向下取整，至少为 1', () => {
+    expect(normalizeAssetQuantity('10')).toBe(10);
+    expect(normalizeAssetQuantity('2.9')).toBe(2);
+    expect(normalizeAssetQuantity(3)).toBe(3);
+    expect(normalizeAssetQuantity('1')).toBe(1);
+  });
+
+  it('无法解析的文本一律回退 1，绝不产生 NaN', () => {
+    for (const raw of ['若干', '一批', 'abc', '', undefined, null, NaN, Infinity, -Infinity]) {
+      expect(normalizeAssetQuantity(raw), String(raw)).toBe(1);
+    }
+  });
+
+  it('0 与负数回退 1，避免写入 NOT NULL 整数列失败', () => {
+    expect(normalizeAssetQuantity('0')).toBe(1);
+    expect(normalizeAssetQuantity('-5')).toBe(1);
+    expect(normalizeAssetQuantity(0)).toBe(1);
+  });
+
+  it('带前后空格的数字可解析', () => {
+    expect(normalizeAssetQuantity('  8  ')).toBe(8);
   });
 });

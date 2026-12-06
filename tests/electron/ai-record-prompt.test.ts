@@ -84,9 +84,23 @@ describe('问题描述内置模板（只写客观事实）', () => {
   const batchDesc = BUILTIN_PROMPTS.find(p => p.key === 'batch_issue_desc')!;
 
   it('示例只有客观现状，不再带风险尾巴', () => {
-    expect(single.builtinTemplate).toContain('"SSH登录失败锁定策略未配置"');
+    expect(single.builtinTemplate).toContain('未配置口令复杂度策略、未启用登录失败锁定账户');
     expect(single.builtinTemplate).not.toContain('SSH登录失败锁定策略未配置，存在暴力破解风险');
     expect(batchDesc.builtinTemplate).not.toContain('易受字典攻击"');
+  });
+
+  it('强制规则锚定原描述未实现点、禁止泛化归纳', () => {
+    const forced = withMandatoryIssueDescRules('issue_desc', '用户自定义模板');
+    expect(forced).toContain('必须以输入"当前问题描述"中明确写出的未实现事实为锚点');
+    expect(forced).toContain('逐字保留');
+    expect(forced).toContain('不得泛化、归纳或同义改写');
+    expect(forced).toContain('配置不规范');
+  });
+
+  it('单条/批量内置模板示例体现"原描述→锚定输出"对照，明确拒绝泛化', () => {
+    expect(single.builtinTemplate).toContain('不要写成"密码策略配置不规范"');
+    expect(batchDesc.builtinTemplate).toContain('不要写成"密码策略配置不规范"');
+    expect(batchDesc.builtinTemplate).toContain('锚定每条问题原描述的未实现点');
   });
 
   it('内置模板自带问题描述纪律 marker（幂等）', () => {

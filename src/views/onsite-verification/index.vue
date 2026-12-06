@@ -518,6 +518,10 @@ const GLOBAL_DOMAINS = computed(() => {
 const currentAsset = ref<any>(null);
 const currentDomainId = ref('');
 const currentRowIndex = ref(0);
+// 测评对象/全局域切换序号：selectAsset 与 selectGlobalDomain 互斥重建 tableRows，
+// 快速连点时先发后回的加载不得用旧对象数据覆盖当前表格（否则数据与被选对象错配，
+// 且后续自动保存会把错行写进新对象）。每次切换自增，await 后仅最新序号可提交。
+let viewSwitchSeq = 0;
 const sectionTitle = computed(() => {
   if (currentAsset.value) {
     const domain = TEN_DOMAINS.value.find(d => d.id === currentAsset.value.domainId);
@@ -837,10 +841,12 @@ async function getProjectStandardId(): Promise<string> {
 
 // 选择全局层面
 async function selectGlobalDomain(domainId: string) {
+  const seq = ++viewSwitchSeq;
   // 先把上一个对象的待保存编辑落盘：1.5 秒防抖里的 saveAllRows 读到的是
   // 切换后的 currentAsset / tableRows，不 flush 会把旧对象的填写内容丢失或串到新视图。
   // flushBeforeSwitch 还会复查往返期间的新改动，未落干净则阻断切换。
   if (!(await flushBeforeSwitch())) return;
+  if (seq !== viewSwitchSeq) return; // 期间又发生切换：本次放弃，交给最新序号
   currentAsset.value = null;
   currentDomainId.value = domainId;
 
@@ -849,9 +855,11 @@ async function selectGlobalDomain(domainId: string) {
   try {
     const projectLevel = project.value?.level || 3;
     const projectStandardId = await getProjectStandardId();
+    if (seq !== viewSwitchSeq) return;
     const extensionTypes = getExtensionTypeCodes(project.value?.extensionType);
 
     const itemsRes = await window.api.assessment.getItems(projectStandardId, domainId, projectLevel, extensionTypes);
+    if (seq !== viewSwitchSeq) return;
     if (!itemsRes.success || !itemsRes.data) {
       // 表格作废：脏标记随旧行一起失效（进入此处前的编辑已在调用方 flush 过）
       autoSave.markClean();
@@ -864,6 +872,7 @@ async function selectGlobalDomain(domainId: string) {
     // 全局视图：以标准库默认预置（assessment_items.preset_*）为默认值，合并已保存的项目级记录（assetId=null）
     const projectId = route.params.id as string;
     const savedRes = await window.api.assessment.getProjectRecords(projectId);
+    if (seq !== viewSwitchSeq) return;
     const savedMap = new Map<string, any>();
     if (savedRes.success && savedRes.data) {
       for (const rec of savedRes.data) {
@@ -922,6 +931,7 @@ async function selectGlobalDomain(domainId: string) {
     calculateControlPointRowSpans();
     loadProgress();
   } catch (error) {
+    if (seq !== viewSwitchSeq) return; // 已被后续切换取代，旧请求失败不打扰用户
     // 原先只 console.error：表格保持空白或旧数据，用户分不清"加载失败"还是"本来就没这项"
     console.error('加载全局测评项失败:', error);
     ElMessage.error('测评项加载失败，请重试或检查项目所选标准');
@@ -930,8 +940,10 @@ async function selectGlobalDomain(domainId: string) {
 
 // 选择资产
 async function selectAsset(asset: any) {
+  const seq = ++viewSwitchSeq;
   // 同上：切换测评对象前先把当前对象的编辑保存掉，避免丢失/串数据
   if (!(await flushBeforeSwitch())) return;
+  if (seq !== viewSwitchSeq) return; // 期间又发生切换：本次放弃，交给最新序号
   currentAsset.value = asset;
   // S3：资产视图同步当前域，避免沿用上一个全局域导致 AI 测评点召回串味
   if (asset.domainId) currentDomainId.value = asset.domainId;
@@ -943,9 +955,11 @@ async function selectAsset(asset: any) {
     const domainId = asset.domainId;
     const projectLevel = project.value?.level || 3;
     const projectStandardId = await getProjectStandardId();
+    if (seq !== viewSwitchSeq) return;
     const extensionTypes = getExtensionTypeCodes(project.value?.extensionType);
 
     const itemsRes = await window.api.assessment.getItems(projectStandardId, domainId, projectLevel, extensionTypes);
+    if (seq !== viewSwitchSeq) return;
     if (!itemsRes.success || !itemsRes.data) {
       // 表格作废：脏标记随旧行一起失效（进入此处前的编辑已在调用方 flush 过）
       autoSave.markClean();
@@ -956,6 +970,7 @@ async function selectAsset(asset: any) {
     const items = itemsRes.data;
 
     const recordsRes = await window.api.assessment.getRecordsByAsset(projectId, asset.id);
+    if (seq !== viewSwitchSeq) return;
     const existingRecords: any[] = recordsRes.success && recordsRes.data ? recordsRes.data : [];
 
     const recordMap = new Map<string, any>();
@@ -1033,6 +1048,7 @@ async function selectAsset(asset: any) {
     updateAssetProgress(asset.id, tableRows.value);
     loadProgress();
   } catch (error) {
+    if (seq !== viewSwitchSeq) return; // 已被后续切换取代，旧请求失败不打扰用户
     console.error('加载测评项失败:', error);
     ElMessage.error('该测评对象的测评项加载失败，请重试');
   }

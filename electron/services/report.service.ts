@@ -8,6 +8,7 @@ import { decryptSecret } from './credential.util';
 import { ensureApiUrl } from './ai-url';
 import { toAbsolutePath } from '../utils/path-resolver';
 import { parseTopologyDoc } from '../../shared/topology-domain-text';
+import { formatLocalDate } from '../../shared/date-utils';
 
 /**
  * HTML 转义：报告 HTML 由模板字符串手工拼接，项目名/单位名/问题描述等
@@ -391,7 +392,7 @@ export class ReportService {
     }
 
     const projectName = data.project?.name || '未知项目';
-    const timestamp = new Date().toISOString().slice(0, 10);
+    const timestamp = formatLocalDate();
 
     if (options.format === 'docx') {
       return this.generateWordReport(data, options.savePath, projectName, timestamp, options);
@@ -415,7 +416,7 @@ export class ReportService {
     }
 
     const projectName = reportData.group?.name || '未知项目';
-    const timestamp = new Date().toISOString().slice(0, 10);
+    const timestamp = formatLocalDate();
 
     log.info(
       `[项目合册报告] 开始生成: ${projectName}，${reportData.systems.length} 个分册，` +
@@ -1965,7 +1966,9 @@ export class ReportService {
         '中风险数': String(summary.mediumRisk),
         '低风险数': String(summary.lowRisk),
         '各域问题分布': domainStatsJson,
-        '合规率': summary.total > 0 ? `${((summary.total - summary.highRisk) / summary.total * 100).toFixed(1)}%` : '100%',
+        // 合规率统一用测评项符合率（与报告正文 generateOverallAnalysis / 合规统计同源），
+        // 不能用「(问题总数-高风险数)/问题总数」——那是问题占比，不是测评合规率，会误导 AI 文本。
+        '合规率': `${Number(summary.complianceRate ?? 0).toFixed(1)}%`,
       });
 
       const content = await this.callAiForReport(prompt, 'report_overview');

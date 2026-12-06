@@ -724,11 +724,14 @@ const currentAsset = computed(() => {
 const currentOs = computed(() => currentAsset.value?.os || '');
 
 async function loadAssets() {
-  if (!selectedProjectId.value) {
+  const projectId = selectedProjectId.value;
+  if (!projectId) {
     assets.value = [];
     return;
   }
-  const res = await window.api.asset.list({ projectId: selectedProjectId.value, pageSize: 999 });
+  const res = await window.api.asset.list({ projectId, pageSize: 999 });
+  // 等待期间用户可能切换了项目：丢弃过期响应，避免旧项目资产覆盖新项目界面
+  if (selectedProjectId.value !== projectId) return;
   if (res.success) assets.value = res.data?.list || [];
 }
 
@@ -1190,11 +1193,14 @@ async function handleSaveDocument(taskId?: string) {
 }
 
 async function loadDocuments() {
-  if (!selectedProjectId.value) {
+  const projectId = selectedProjectId.value;
+  if (!projectId) {
     documents.value = [];
     return;
   }
-  const res = await window.api.collection.listDocuments(selectedProjectId.value);
+  const res = await window.api.collection.listDocuments(projectId);
+  // 同 loadAssets：项目切换后旧响应不得覆盖新项目的文档历史
+  if (selectedProjectId.value !== projectId) return;
   if (res.success) documents.value = res.data || [];
 }
 

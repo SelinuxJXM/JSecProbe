@@ -19,6 +19,12 @@ import {
   MIN_BACKUP_PASSWORD_LENGTH,
   type OpenedBackupZip,
 } from './backup-crypto';
+import {
+  selectBackupsToDelete,
+  DEFAULT_BACKUP_RETENTION_COUNT,
+  DEFAULT_BACKUP_MAX_TOTAL_BYTES,
+  DEFAULT_BACKUP_MIN_KEEP,
+} from '../../shared/backup-retention';
 
 export interface BackupManifest {
   version: string;
@@ -122,17 +128,17 @@ function getBackupRootPath(): Promise<string> {
   return getAppDataPath().then(p => path.join(p, 'backups'));
 }
 
-const BACKUP_RETENTION_COUNT = 10;
+const BACKUP_RETENTION_COUNT = DEFAULT_BACKUP_RETENTION_COUNT;
 
 /**
  * 备份总容量上限（默认 5 GB）。
  * 备份里含全量截图/证据目录，单份动辄几百 MB，只按「份数」限制时
  * 10 份就足以占满小容量磁盘。这里再叠一层容量轮转兜底。
  */
-const BACKUP_MAX_TOTAL_BYTES = 5 * 1024 * 1024 * 1024;
+const BACKUP_MAX_TOTAL_BYTES = DEFAULT_BACKUP_MAX_TOTAL_BYTES;
 
 /** 容量轮转时至少保留的份数，避免极端情况下把备份清光 */
-const BACKUP_MIN_KEEP = 3;
+const BACKUP_MIN_KEEP = DEFAULT_BACKUP_MIN_KEEP;
 
 /**
  * 按份数 + 总容量双重策略清理旧备份。
@@ -145,38 +151,27 @@ async function cleanupOldBackups(backupDir: string): Promise<void> {
       .filter((f) => f.startsWith('backup_') && f.endsWith('.zip'))
       .map((f) => {
         const st = fs.statSync(path.join(backupDir, f));
-        return { f, mtime: st.mtimeMs, size: st.size };
-      })
-      // 新的在前
-      .sort((a, b) => b.mtime - a.mtime);
+        return { name: f, mtime: st.mtimeMs, size: st.size };
+      });
 
-    const doomed = new Set<string>();
-
-    // ① 份数上限
-    for (const item of backups.slice(BACKUP_RETENTION_COUNT)) {
-      doomed.add(item.f);
-    }
-
-    // ② 容量上限：从最旧的开始淘汰，但至少留 BACKUP_MIN_KEEP 份
-    let total = backups.reduce((sum, b) => sum + b.size, 0);
-    if (total > BACKUP_MAX_TOTAL_BYTES) {
-      for (let i = backups.length - 1; i >= BACKUP_MIN_KEEP; i--) {
-        if (total <= BACKUP_MAX_TOTAL_BYTES) break;
-        const item = backups[i];
-        if (doomed.has(item.f)) continue;
-        doomed.add(item.f);
-        total -= item.size;
-      }
-      log.info(
-        `[备份] 目录 ${backupDir} 备份总量超上限，触发容量轮转，清理后约 ${(total / 1024 / 1024 / 1024).toFixed(2)} GB`
-      );
-    }
+    // 份数 + 容量双重策略统一由纯函数判定：
+    // 容量判断只统计「份数策略后仍保留」的备份，避免按虚高总量多删本可保留的备份。
+    const doomed = selectBackupsToDelete(backups, {
+      retentionCount: BACKUP_RETENTION_COUNT,
+      maxTotalBytes: BACKUP_MAX_TOTAL_BYTES,
+      minKeep: BACKUP_MIN_KEEP,
+    });
 
     for (const name of doomed) {
       try { fs.unlinkSync(path.join(backupDir, name)); } catch { /* 忽略单文件删除失败 */ }
     }
     if (doomed.size > 0) {
-      log.info(`[备份] 已清理 ${doomed.size} 份旧备份`);
+      const keptBytes = backups
+        .filter((b) => !doomed.has(b.name))
+        .reduce((sum, b) => sum + b.size, 0);
+      log.info(
+        `[备份] 已清理 ${doomed.size} 份旧备份，保留约 ${(keptBytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+      );
     }
   } catch (e) {
     log.warn('清理旧备份失败:', e);
@@ -1060,6 +1055,13 @@ async function restoreFromZipBackupIncrementalInner(
       if (!buffer.toString('utf8').startsWith('SQLite format 3')) {
         fs.rmSync(tempExtractPath, { recursive: true, force: true });
         return { success: false, error: '备份数据库文件格式无效' };
+      }
+      // 增量恢复同样必须校验数据库摘要：全量恢复与预览都已校验，
+      // 此前增量路径漏掉这一步，篡改/损坏的明文包可被部分写回现网库。
+      const digestError = verifyDatabaseDigest(dbBackupPath, manifest);
+      if (digestError) {
+        fs.rmSync(tempExtractPath, { recursive: true, force: true });
+        return { success: false, error: digestError };
       }
 
       let backupDb: Database.Database;

@@ -287,6 +287,63 @@ function sendProgress(sender: Electron.WebContents, data: CollectionProgress): v
   }
 }
 
+/**
+ * 失败任务的命令明细：先按 pending 占位，再尽量补上命令原文。
+ * 命令查询失败不影响失败状态上报（与连接失败分支口径一致）。
+ */
+async function buildFailedCommandStates(commandIds: string[]): Promise<CollectionCommandState[]> {
+  const pending = (): CollectionCommandState[] => commandIds.map((commandId) => ({
+    commandId,
+    command: '',
+    status: 'pending' as const,
+  }));
+  try {
+    const db = getDb();
+    const rows = await db.select().from(schema.knowledgeCommands).where(inArray(schema.knowledgeCommands.id, commandIds));
+    const cmdMap = new Map(rows.map((c) => [c.id, c.command]));
+    return commandIds.map((commandId) => ({
+      commandId,
+      command: cmdMap.get(commandId) || '',
+      status: 'pending' as const,
+    }));
+  } catch {
+    return pending();
+  }
+}
+
+/**
+ * 调度失败（如队列已满）时的收口。
+ *
+ * 前端任务卡片只靠 collection:progress 的终态事件推进状态，没有定时轮询兜底。
+ * createTask 已先落库 pending 任务并把它返回给前端，若调度失败只写日志，
+ * 卡片会永久停在「排队等待调度…」。这里统一标库 failed 并推 failed 终态事件。
+ */
+async function reportScheduleFailure(
+  id: string,
+  params: { commandIds: string[] },
+  sender: Electron.WebContents,
+  err: unknown,
+): Promise<void> {
+  const db = getDb();
+  try {
+    await db.update(schema.collectionTasks)
+      .set({ status: 'failed', finishedAt: nowIso(), updatedAt: nowIso() })
+      .where(eq(schema.collectionTasks.id, id));
+  } catch (updateErr) {
+    log.warn('标记采集任务调度失败状态出错:', updateErr);
+  }
+  sendProgress(sender, {
+    taskId: id,
+    status: 'failed',
+    stage: 'error',
+    message: err instanceof Error ? err.message : String(err),
+    percent: 0,
+    completedCommands: 0,
+    totalCommands: params.commandIds.length,
+    commandStates: await buildFailedCommandStates(params.commandIds),
+  });
+}
+
 export async function runCollectionTask(
   id: string,
   params: { projectId: string; assetId: string; connectionId: string; commandIds: string[] },
@@ -301,6 +358,15 @@ export async function runCollectionTask(
   const [profileRow] = await db.select().from(schema.connectionProfiles).where(eq(schema.connectionProfiles.id, params.connectionId)).limit(1);
   if (!profileRow) {
     await db.update(schema.collectionTasks).set({ status: 'failed', finishedAt: nowIso(), updatedAt: nowIso() }).where(eq(schema.collectionTasks.id, id));
+    // 前端任务卡片只靠 collection:progress 的终态事件推进状态、触发结果加载，无定时轮询兜底。
+    // 连接配置已被删除时若只改库不发事件，卡片会永久停在「排队等待调度…」。
+    // 这里与连接失败分支口径一致：带出命令明细（含命令内容）并推 failed 终态。
+    sendProgress(sender, {
+      taskId: id, status: 'failed', stage: 'error',
+      message: '连接配置已不存在，任务无法执行',
+      percent: 0, completedCommands: 0, totalCommands: params.commandIds.length,
+      commandStates: await buildFailedCommandStates(params.commandIds),
+    });
     return;
   }
   const profile = toProfile(profileRow);
@@ -500,16 +566,25 @@ export async function createTask(
     try {
       await runCollectionTask(id, params, sender);
     } catch (err) {
+      // runCollectionTask 入口（DB 读取、createConnector 等）在它自己的 try 之外，
+      // 抛错会到这里。前端任务卡片只靠 collection:progress 终态事件推进、无轮询兜底，
+      // 因此不能只标库 failed 就了事，必须与调度失败同一口径上报终态，
+      // 否则卡片会永久停在「任务已创建，排队等待调度…」。
       log.error('采集任务后台执行异常:', err);
       try {
-        await db.update(schema.collectionTasks)
-          .set({ status: 'failed', finishedAt: nowIso(), updatedAt: nowIso() })
-          .where(eq(schema.collectionTasks.id, id));
-      } catch (updateErr) {
-        log.warn('标记采集任务失败状态出错:', updateErr);
+        await reportScheduleFailure(id, params, sender, err);
+      } catch (reportErr) {
+        log.warn('采集任务后台执行失败上报异常:', reportErr);
       }
     }
-  }).catch((err) => log.error('采集任务调度异常:', err));
+  }).catch((err) => {
+    // 队列满等调度拒绝同样必须收口：任务行已落为 pending、前端已拿到卡片，
+    // 只写日志会让卡片永久排队。标库 failed 并推终态事件，与连接失败分支同口径。
+    log.error('采集任务调度异常:', err);
+    void reportScheduleFailure(id, params, sender, err).catch((reportErr) => {
+      log.warn('采集任务调度失败上报异常:', reportErr);
+    });
+  });
   const [row] = await db.select().from(schema.collectionTasks).where(eq(schema.collectionTasks.id, id)).limit(1);
   return toTask(row);
 }

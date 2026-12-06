@@ -869,6 +869,9 @@ type ConversationMeta = { id: string; title: string; projectId: string | null; c
 const conversations = ref<ConversationMeta[]>([]);
 const activeConversationId = ref<string>('');
 const conversationsLoading = ref(false);
+// 会话切换序号：getMessages 是异步 IPC，快速连续切换时先发后回会把旧会话消息覆盖到新会话界面。
+// 每次打开会话自增，仅序号最新的一次允许写回 messages。
+let conversationOpenSeq = 0;
 // 一轮对话里"用户消息 + AI 回复"收集齐后一次性落库，避免流式过程中写半截
 let pendingRound: ChatMessage[] = [];
 
@@ -1961,10 +1964,13 @@ async function loadConversations() {
 /** 打开某会话：加载其消息到界面（id 转 number 供现有渲染 key 使用） */
 async function openConversation(id: string) {
   if (!id || !window.api?.aiConversation) return;
+  const seq = ++conversationOpenSeq;
   activeConversationId.value = id;
   pendingRound = [];
   try {
     const res = await window.api.aiConversation.getMessages(id);
+    // 只有最后一次切换的加载结果允许写回，避免旧会话响应覆盖当前会话界面
+    if (seq !== conversationOpenSeq) return;
     if (res.success && res.data) {
       messages.value = res.data.map((m, idx) => ({
         id: typeof m.id === 'number' ? m.id : Date.now() + idx,
@@ -1976,6 +1982,7 @@ async function openConversation(id: string) {
       nextTick(() => scrollToBottom());
     }
   } catch (e) {
+    if (seq !== conversationOpenSeq) return;
     console.warn('[会话] 读取消息失败:', e);
     ElMessage.warning('历史消息加载失败');
   }
@@ -1998,6 +2005,8 @@ async function createConversation() {
   try {
     const res = await window.api.aiConversation.create({ projectId: selectedProjectId.value || null });
     if (res.success && res.data) {
+      // 新建会话同样重置界面，需使在途的 openConversation 结果失效
+      conversationOpenSeq++;
       await loadConversations();
       activeConversationId.value = res.data.id;
       messages.value = [];
@@ -2035,6 +2044,8 @@ async function deleteCurrentConversation() {
   try {
     const res = await window.api.aiConversation.delete(id);
     if (res.success) {
+      // 删除当前会话后清空界面，需使在途的 openConversation 结果失效
+      conversationOpenSeq++;
       await loadConversations();
       activeConversationId.value = '';
       messages.value = [];
@@ -2056,16 +2067,24 @@ async function persistRound() {
   const round = pendingRound;
   pendingRound = [];
   try {
-    await window.api.aiConversation.appendMessages(id, round.map(m => ({
+    const saved = await window.api.aiConversation.appendMessages(id, round.map(m => ({
       id: String(m.id),
       role: m.role,
       content: m.content,
       suggestions: stripReactive(m.suggestions),
       attachments: stripReactive(m.attachments),
     })));
+    // wrap 把落库异常转成 success:false（不抛异常）：此前只 catch 会漏掉这类失败，
+    // 界面看着对话完整，刷新后这一轮消息却消失，用户完全没有任何提示。
+    if (!saved.success) {
+      console.warn('[会话] 落库失败:', saved.error?.message);
+      ElMessage.warning('本轮对话未能保存到历史，刷新后可能丢失');
+      return;
+    }
     await loadConversations();
   } catch (e) {
     console.warn('[会话] 落库失败:', e);
+    ElMessage.warning('本轮对话未能保存到历史，刷新后可能丢失');
   }
 }
 
@@ -2087,9 +2106,16 @@ async function clearChat() {
   // 同步清空库中该会话的消息，避免刷新后"清过的对话又回来了"
   if (activeConversationId.value && window.api?.aiConversation) {
     try {
-      await window.api.aiConversation.clearMessages(activeConversationId.value);
+      const cleared = await window.api.aiConversation.clearMessages(activeConversationId.value);
+      // 与落库同口径：IPC 失败返回 success:false，不能让界面假装清空成功，
+      // 否则刷新后消息「复活」，用户会以为清空操作没生效。
+      if (!cleared.success) {
+        console.warn('[会话] 清空库中消息失败:', cleared.error?.message);
+        ElMessage.warning('界面已清空，但历史未能删除，刷新后可能重新出现');
+      }
     } catch (e) {
       console.warn('[会话] 清空库中消息失败:', e);
+      ElMessage.warning('界面已清空，但历史未能删除，刷新后可能重新出现');
     }
   }
 }

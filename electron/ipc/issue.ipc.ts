@@ -6,30 +6,21 @@ import { eq, and, count, sql, or, desc, asc, inArray, isNull } from 'drizzle-orm
 import { randomUUID } from 'crypto';
 import ExcelJS from 'exceljs';
 import { getRowMaxHeight, styleCell } from '../utils/excel-helper';
+import { buildAssetSheetGroups } from '../utils/excel-sheet-groups';
 import { wrap } from '../utils/ipc-wrapper';
 import { loadRequirementMap } from '../utils/excel-import';
 import { computeAssessmentProgress } from '../services/assessment-progress';
+import { FALLBACK_DOMAIN_LABELS } from '../../shared/domain-labels';
+import { ISSUE_ASSET_TYPE_ORDER } from '../../shared/asset-categories';
+import { formatLocalDate } from '../../shared/date-utils';
 
 // 国标十域 fallback（兼容旧标准库、未配置 domainsMeta 的标准）
-// 改造：动态化后端，所有 issue 相关的域名/排序按项目 standardId 从 standards.domainsMeta 加载
-const FALLBACK_DOMAIN_META: Array<{ id: string; name: string }> = [
-  { id: 'secure_physical', name: '安全物理环境' },
-  { id: 'secure_communication', name: '安全通信网络' },
-  { id: 'secure_boundary', name: '安全区域边界' },
-  { id: 'secure_computing', name: '安全计算环境' },
-  { id: 'secure_management', name: '安全管理中心' },
-  { id: 'security_management', name: '安全管理制度' },
-  { id: 'security_organization', name: '安全管理机构' },
-  { id: 'security_personnel', name: '安全管理人员' },
-  { id: 'security_construction', name: '安全建设管理' },
-  { id: 'security_maintenance', name: '安全运维管理' },
-];
-
+// 与前端展示、重大风险导出共用 shared/domain-labels，不再各自手抄一份。
 const FALLBACK_DOMAIN_ID_TO_NAME: Record<string, string> = Object.fromEntries(
-  FALLBACK_DOMAIN_META.map(d => [d.id, d.name])
+  Object.entries(FALLBACK_DOMAIN_LABELS).map(([id, meta]) => [id, meta.name])
 );
 
-const FALLBACK_DOMAIN_ORDER: string[] = FALLBACK_DOMAIN_META.map(d => d.id);
+const FALLBACK_DOMAIN_ORDER: string[] = Object.keys(FALLBACK_DOMAIN_LABELS);
 
 // 项目级域映射信息（按项目 standardId 加载，fallback 国标十域）
 interface ProjectDomainInfo {
@@ -37,20 +28,14 @@ interface ProjectDomainInfo {
   domainIdToName: Record<string, string>;
   // 域顺序（domainsMeta 中数组的自然顺序，fallback 国标十域顺序）
   domainOrder: string[];
-  // 中文名 → 域 ID（Excel 导入用，sheet 名解析为域 ID）
-  domainNameToId: Record<string, string>;
 }
 
 // 按项目 standardId 加载域映射信息
 // 优先 standards.domainsMeta，fallback 国标十域（兼容旧标准库、未配置 domainsMeta 的标准）
 async function loadProjectDomainInfo(projectId: string): Promise<ProjectDomainInfo> {
-  const fallbackNameToId = Object.fromEntries(
-    Object.entries(FALLBACK_DOMAIN_ID_TO_NAME).map(([id, name]) => [name, id])
-  );
   const result: ProjectDomainInfo = {
     domainIdToName: { ...FALLBACK_DOMAIN_ID_TO_NAME },
     domainOrder: [...FALLBACK_DOMAIN_ORDER],
-    domainNameToId: { ...fallbackNameToId },
   };
   try {
     const db = getDb();
@@ -71,9 +56,6 @@ async function loadProjectDomainInfo(projectId: string): Promise<ProjectDomainIn
     // 行标项目：用 domainsMeta 完全覆盖 fallback（不合并，避免国标残留域混入行标展示）
     result.domainIdToName = idToName;
     result.domainOrder = order;
-    result.domainNameToId = Object.fromEntries(
-      Object.entries(idToName).map(([id, name]) => [name, id])
-    );
   } catch (err) {
     log.warn('加载项目域映射信息失败，使用国标 fallback:', err);
   }
@@ -127,7 +109,6 @@ export function registerIssueHandlers(): void {
       const sortFieldMap: Record<string, any> = {
         issueTitle: schema.issues.issueTitle,
         securityDomain: schema.issues.securityDomain,
-        assetName: schema.issues.assetId,
         controlPoint: schema.issues.controlPoint,
         riskLevel: schema.issues.riskLevel,
         status: schema.issues.status,
@@ -140,11 +121,27 @@ export function registerIssueHandlers(): void {
       let list: any[];
       // 资产信息映射（id → 完整资产对象），用于排序与输出名称映射，避免重复查询资产表
       const assetNameMap: Record<string, any> = {};
-      if (sortField) {
-        // 用户指定了排序字段，按指定字段排序
+      if (sortProp === 'assetName') {
+        // 「测评对象」列必须按资产名称排序；此前误映射到 issues.assetId（UUID），
+        // 用户点击表头后看到的是按 id 排的无序结果。这里走 join 并补 id 兜底保证分页稳定。
+        const nameSort = sortOrder === 'descending' ? desc(schema.assets.name) : asc(schema.assets.name);
+        const rows = await db
+          .select({ issue: schema.issues, assetName: schema.assets.name })
+          .from(schema.issues)
+          .leftJoin(schema.assets, eq(schema.assets.id, schema.issues.assetId))
+          .where(whereClause)
+          .orderBy(nameSort, asc(schema.issues.id))
+          .limit(pageSize)
+          .offset((page - 1) * pageSize);
+        for (const r of rows) {
+          if (r.issue.assetId && r.assetName) assetNameMap[r.issue.assetId] = { name: r.assetName };
+        }
+        list = rows.map(r => r.issue);
+      } else if (sortField) {
+        // 用户指定了排序字段，按指定字段排序；补 id 兜底，避免并列值跨页漂移
         list = await db.select().from(schema.issues)
           .where(whereClause)
-          .orderBy(sortFn(sortField))
+          .orderBy(sortFn(sortField), asc(schema.issues.id))
           .limit(pageSize)
           .offset((page - 1) * pageSize);
 
@@ -160,18 +157,8 @@ export function registerIssueHandlers(): void {
         // 改造：按项目 standardId 动态加载域顺序，fallback 国标十域
         const { domainOrder: DOMAIN_ORDER } = await loadProjectDomainInfo(projectId);
 
-        // 安全计算环境资产类型排序
-        const ASSET_TYPE_ORDER = [
-          'network_device',    // 网络设备
-          'security_device',   // 安全设备
-          'server_storage',    // 服务器
-          'sys_doc',              // 系统管理文档
-          'management_platform', // 系统管理平台
-          'business_app',      // 应用系统
-          'terminal',           // 终端
-          'data_resource',      // 数据资源
-          'data_category',      // 数据分类
-        ];
+        // 安全计算环境资产类型排序（与生成问题/导出共用同一历史口径）
+        const ASSET_TYPE_ORDER = ISSUE_ASSET_TYPE_ORDER;
 
         // 域值/类型值一律走参数绑定，不拼进 SQL 字符串
         const domainCase = sql.join(
@@ -195,7 +182,7 @@ export function registerIssueHandlers(): void {
           .from(schema.issues)
           .leftJoin(schema.assets, eq(schema.assets.id, schema.issues.assetId))
           .where(whereClause)
-          .orderBy(domainOrderExpr, assetTypeOrderExpr)
+          .orderBy(domainOrderExpr, assetTypeOrderExpr, asc(schema.issues.id))
           .limit(pageSize)
           .offset((page - 1) * pageSize);
 
@@ -347,18 +334,8 @@ export function registerIssueHandlers(): void {
       // 改造：按项目 standardId 动态加载域顺序，fallback 国标十域
       const { domainOrder: DOMAIN_ORDER } = await loadProjectDomainInfo(projectId);
 
-      // 安全计算环境资产类型排序
-      const ASSET_TYPE_ORDER = [
-        'network_device',    // 网络设备
-        'security_device',   // 安全设备
-        'server_storage',    // 服务器
-        'sys_doc',              // 系统管理文档
-        'management_platform', // 系统管理平台
-        'business_app',      // 应用系统
-        'terminal',           // 终端
-        'data_resource',      // 数据资源
-        'data_category',      // 数据分类
-      ];
+      // 安全计算环境资产类型排序（与分页/导出共用同一历史口径）
+      const ASSET_TYPE_ORDER = ISSUE_ASSET_TYPE_ORDER;
 
       // 获取项目所有资产，用于排序
       const allAssets = await db.select().from(schema.assets).where(eq(schema.assets.projectId, projectId));
@@ -517,6 +494,8 @@ export function registerIssueHandlers(): void {
       const project = await db.query.projects.findFirst({ where: eq(schema.projects.id, projectId) });
       const projectName = project?.name || '未知项目';
       let issues = await db.select().from(schema.issues).where(eq(schema.issues.projectId, projectId));
+      // 零行时 ExcelJS 无法生成合法工作簿；必须在弹保存框前拦截，否则用户选完路径才报错。
+      if (issues.length === 0) throw new Error('没有可导出的整改建议');
 
       // 「测评项」列：按 issues.itemId 关联测评项条款原文，取不到时回退 controlName
       const requirementMap = await loadRequirementMap(issues.map((i: any) => i.itemId || ''));
@@ -530,25 +509,16 @@ export function registerIssueHandlers(): void {
       }
       issues = issues.map((item: any) => ({
         ...item,
-        assetName: item.assetId ? (assetMap[item.assetId]?.name || '-') : '-',
+        // 空字符串表示「无测评对象」，由分组helper归入「全局层面」；显示时再回落 '-'
+        assetName: item.assetId ? (assetMap[item.assetId]?.name || '') : '',
         assetCategory: item.assetId ? (assetMap[item.assetId]?.category || '') : '',
       }));
 
       // 改造：按项目 standardId 动态加载域顺序与域名映射，fallback 国标十域
       const { domainOrder: DOMAIN_ORDER, domainIdToName: DOMAIN_ID_TO_NAME } = await loadProjectDomainInfo(projectId);
 
-      // 安全计算环境资产类型排序
-      const ASSET_TYPE_ORDER = [
-        'network_device',    // 网络设备
-        'security_device',   // 安全设备
-        'server_storage',    // 服务器
-        'sys_doc',              // 系统管理文档
-        'management_platform', // 系统管理平台
-        'business_app',      // 应用系统
-        'terminal',           // 终端
-        'data_resource',      // 数据资源
-        'data_category',      // 数据分类
-      ];
+      // 安全计算环境资产类型排序（与分页/导出共用同一历史口径）
+      const ASSET_TYPE_ORDER = ISSUE_ASSET_TYPE_ORDER;
 
       // 按安全域排序，安全计算环境按资产类型排序
       issues.sort((a: any, b: any) => {
@@ -572,13 +542,11 @@ export function registerIssueHandlers(): void {
         return (riskOrder[a.riskLevel] || 99) - (riskOrder[b.riskLevel] || 99);
       });
 
-      // 按安全域分组
-      const issuesByDomain: Record<string, any[]> = {};
-      DOMAIN_ORDER.forEach(domain => { issuesByDomain[domain] = []; });
-      issues.forEach((issue: any) => {
-        const domain = issue.securityDomain;
-        if (!issuesByDomain[domain]) issuesByDomain[domain] = [];
-        issuesByDomain[domain].push(issue);
+      // 与评估记录导出同口径：按「安全域_资产」分 sheet，全局层面问题单独成表
+      const sheetGroups = buildAssetSheetGroups(issues, {
+        domainOrder: DOMAIN_ORDER,
+        domainName: domain => DOMAIN_ID_TO_NAME[domain] || domain,
+        categoryOrder: ASSET_TYPE_ORDER,
       });
 
       const workbook = new ExcelJS.Workbook();
@@ -598,14 +566,9 @@ export function registerIssueHandlers(): void {
       const riskMap: Record<string, string> = { high: '高风险', medium: '中风险', low: '低风险' };
       const statusMap: Record<string, string> = { pending: '待整改', rectifying: '整改中', resolved: '已整改', closed: '已关闭' };
 
-      // 为每个安全域创建sheet
-      DOMAIN_ORDER.forEach(domain => {
-        const domainIssues = issuesByDomain[domain];
-        if (!domainIssues || domainIssues.length === 0) return;
-
-        const domainName = DOMAIN_ID_TO_NAME[domain] || domain;
-        const worksheet = workbook.addWorksheet(domainName);
-
+      // 每个「安全域_资产」一张 sheet，序号在每张表内从 1 重新开始
+      for (const group of sheetGroups) {
+        const worksheet = workbook.addWorksheet(group.sheetName);
         worksheet.columns = columns as ExcelJS.Column[];
 
         const headerRow = worksheet.getRow(1);
@@ -616,7 +579,7 @@ export function registerIssueHandlers(): void {
 
         const dataColIndexes = columns.map((_, i) => i + 1);
 
-        domainIssues.forEach((issue: any, index) => {
+        group.rows.forEach((issue: any, index) => {
           const row = worksheet.addRow({
             index: index + 1,
             riskLevel: riskMap[issue.riskLevel] || issue.riskLevel,
@@ -647,10 +610,10 @@ export function registerIssueHandlers(): void {
             }
           });
         });
-      });
+      }
 
       const result = await dialog.showSaveDialog({
-        defaultPath: `${projectName}_整改建议_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`,
+        defaultPath: `${projectName}_整改建议_${formatLocalDate().replace(/-/g, '')}.xlsx`,
         filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],
       });
       if (result.canceled || !result.filePath) throw new Error('用户取消');

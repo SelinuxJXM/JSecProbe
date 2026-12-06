@@ -240,8 +240,20 @@ async function writeBack(issueId: string, level: RiskLevelJudgment['level']): Pr
   return true;
 }
 
+/**
+ * 单条定级的本地节奏定时器。
+ * 原实现持有不了句柄：上一次定级结束（或组件卸载）后 600/1200ms 的回调仍会执行，
+ * 若期间已开始下一次定级，旧回调会把新任务的进度从 4 拉回 2/3。
+ */
+let singleStepTimers: ReturnType<typeof setTimeout>[] = [];
+function clearSingleStepTimers(): void {
+  for (const timer of singleStepTimers) clearTimeout(timer);
+  singleStepTimers = [];
+}
+
 /** 单条定级：打开弹窗调用 AI，结果写回风险等级 */
 async function judgeOne(params: RiskLevelJudgeParams): Promise<RiskLevelJudgment | null> {
+  clearSingleStepTimers();
   singleVisible.value = true;
   singleMinimized.value = false;
   singleLoading.value = true;
@@ -250,8 +262,8 @@ async function judgeOne(params: RiskLevelJudgeParams): Promise<RiskLevelJudgment
   singleStep.value = 1;
   singleMessage.value = '正在读取AI配置…';
   try {
-    setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(2, '正在召回高风险判定指引条目…'); }, 600);
-    setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(3, '正在提交AI判定…'); }, 1200);
+    singleStepTimers.push(setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(2, '正在召回高风险判定指引条目…'); }, 600));
+    singleStepTimers.push(setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(3, '正在提交AI判定…'); }, 1200));
     const res = await window.api.ai.judgeRiskLevel(params);
     if (!res.success || !res.data) {
       singleError.value = res.error?.code === 'AI_RISK_LEVEL_CANCELED' ? '已取消定级' : (res.error?.message || 'AI判定风险等级失败');
@@ -266,6 +278,7 @@ async function judgeOne(params: RiskLevelJudgeParams): Promise<RiskLevelJudgment
     singleError.value = err?.message === '已取消' ? '已取消定级' : (err?.message || 'AI判定风险等级失败');
     return null;
   } finally {
+    clearSingleStepTimers();
     singleLoading.value = false;
   }
 }
@@ -429,6 +442,7 @@ async function handleCancel(): Promise<void> {
 }
 
 onBeforeUnmount(() => {
+  clearSingleStepTimers();
   unsubProgress?.();
   if (batchTimerInterval) {
     clearInterval(batchTimerInterval);

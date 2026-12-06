@@ -20,6 +20,7 @@ import {
 } from '../services/project-archive.service';
 import { validateFsPath, validateReadablePath, authorizeUserFiles } from '../utils/path-resolver';
 import { getAppDataPath } from '../main/paths';
+import { formatLocalDate } from '../../shared/date-utils';
 
 /**
  * 事务提交后清理系统的拓扑附件物理文件（best-effort，失败只告警不影响主流程）。
@@ -896,7 +897,7 @@ export function registerProjectHandlers(): void {
         .where(inArray(schema.projects.id, projectIds))) as Array<{ id: string; name: string }>;
       if (!rows.length) return { success: false, error: new Error('所选项目不存在') };
 
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = formatLocalDate();
       const defaultName = rows.length === 1
         ? `${rows[0].name}_项目归档_${stamp}.zip`
         : `项目归档_${rows.length}个项目_${stamp}.zip`;
@@ -960,8 +961,10 @@ export function registerProjectHandlers(): void {
       if (!res.success) return { success: false, error: new Error(res.error || '导入失败') };
 
       // 冗余字段回写：assetCount / progress 都是快照值，归档带来的是导出当时的数字，
-      // 按本机真实的资产数与测评记录重算，避免列表页显示与点进去看到的不一致
-      await recalculateProjectAssetCounts();
+      // 按本机真实的资产数与测评记录重算，避免列表页显示与点进去看到的不一致。
+      // 必须 force：用户导入归档前必然打开过项目列表（已刷新 60s 节流窗口），
+      // 不带 force 会直接跳过校准，导入后连着几次刷新列表都沿用归档里的旧数字。
+      await recalculateProjectAssetCounts(true);
       const db = getDb();
       // 导入的系统状态可能改变所属项目（分组）状态，逐个同步
       const affectedGroups = new Set<string>();

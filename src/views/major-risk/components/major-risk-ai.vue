@@ -246,8 +246,22 @@ function closeSingleDialog() {
   singleVisible.value = false;
 }
 
+/**
+ * 单条识别的本地节奏定时器。
+ * 原先两处 setTimeout 只靠 singleLoading 判断，既不清除也不持有句柄：
+ * 任务结束后回调照样执行，下一次识别若在 600/1200ms 内开始，旧回调会把新任务的
+ * 进度从 4 拉回 2/3；组件卸载后回调仍在修改已销毁实例的响应式状态。
+ * 每次进入/退出识别与组件卸载时统一清理。
+ */
+let singleStepTimers: ReturnType<typeof setTimeout>[] = [];
+function clearSingleStepTimers(): void {
+  for (const timer of singleStepTimers) clearTimeout(timer);
+  singleStepTimers = [];
+}
+
 /** 单条识别：打开弹窗并调用 AI，草稿 emit 给页面回填 */
 async function analyzeOne(params: MajorRiskAiParams): Promise<void> {
+  clearSingleStepTimers();
   singleVisible.value = true;
   singleMinimized.value = false;
   singleLoading.value = true;
@@ -257,8 +271,8 @@ async function analyzeOne(params: MajorRiskAiParams): Promise<void> {
   singleMessage.value = '正在读取AI配置…';
   try {
     // 前 3 步是本地动作，固定节奏推进；第 4 步等待远端模型，不自动跳满
-    setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(2, '正在召回清单与检索现场测评记录…'); }, 600);
-    setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(3, '正在提交AI分析…'); }, 1200);
+    singleStepTimers.push(setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(2, '正在召回清单与检索现场测评记录…'); }, 600));
+    singleStepTimers.push(setTimeout(() => { if (singleLoading.value && singleStep.value < 4) progressTick(3, '正在提交AI分析…'); }, 1200));
     const res = await window.api.ai.analyzeMajorRisk(params);
     if (!res.success || !res.data) throw new Error(res.error?.message || 'AI识别失败');
     progressTick(5, '生成判定完成');
@@ -267,6 +281,7 @@ async function analyzeOne(params: MajorRiskAiParams): Promise<void> {
   } catch (err: any) {
     singleError.value = err?.message === '已取消' ? '已取消识别' : (err?.message || 'AI识别失败');
   } finally {
+    clearSingleStepTimers();
     singleLoading.value = false;
   }
 }
@@ -435,6 +450,7 @@ async function handleCancel(): Promise<void> {
 }
 
 onBeforeUnmount(() => {
+  clearSingleStepTimers();
   unsubProgress?.();
   if (batchTimerInterval) {
     clearInterval(batchTimerInterval);

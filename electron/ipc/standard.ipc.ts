@@ -1160,6 +1160,11 @@ export function registerStandardHandlers(): void {
         isHighRisk: !!item.isHighRisk,
         sortOrder: item.sortOrder,
         parentId: item.parentId || undefined,
+        // 与 getStandardExportPayload / import 对齐：单条 JSON 导出也必须带上预置明细，
+        // 否则导出后再导入会静默丢失 presetResult/presetRecord/presetByType（批量导出无此问题）。
+        presetResult: item.presetResult || undefined,
+        presetRecord: item.presetRecord || undefined,
+        presetByType: item.presetByType || undefined,
       });
     }
 
@@ -1179,6 +1184,9 @@ export function registerStandardHandlers(): void {
       version: std.version,
       description: std.description,
       grade: std.grade,
+      // 与 getStandardExportPayload / import 对齐：适用等级组合也是可往返字段，
+      // 单条 JSON 导出不能丢，否则导出再导入后 minLevel/maxLevel 之外的等级口径丢失。
+      levelCombo: (std as any).levelCombo || '',
       standardType: std.standardType,
       industry: std.industry,
       presetTemplate: std.presetTemplate,

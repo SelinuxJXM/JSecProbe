@@ -504,6 +504,11 @@ async function confirmImport() {
       ElMessage.success(`成功导入 ${res.data.count} 条记录`);
       importDialogVisible.value = false;
       emit('refresh');
+    } else {
+      // IPC wrap 把主进程异常转成 success:false（不走 catch）：
+      // 此前失败时既不提示也不关弹窗，用户点「确定」后界面毫无反应，
+      // 无法知道导入失败，更看不到失败原因。
+      ElMessage.error(res.error?.message || '导入失败');
     }
   } catch (error: any) {
     ElMessage.error(error.message || '导入失败');

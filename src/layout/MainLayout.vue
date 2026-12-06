@@ -500,11 +500,14 @@ onUnmounted(() => {
   }
 });
 
-watch(showUpdateDialog, (visible) => {
-  if (visible && updateStatus.value.status !== 'downloading') {
-    updateStatus.value = { status: 'idle' };
-  }
-});
+// 打开「系统更新」对话框时不要用本地 idle 覆盖 updateStatus。
+// 它是主进程经 update:status 推送的权威状态镜像：此前这里有一个 watch，
+// 在对话框打开且状态不是 downloading 时一律重置为 idle，于是用户点铃铛
+// 看到的却是「当前已是最新版本」——「发现新版本」「更新包已下载完成」
+// 「检查更新失败」三类信息与 hasUpdate 角标都被抹掉，必须重新点一次
+// 「检查更新」才能拿回状态；已下载待安装的包也因此找不到安装入口。
+// 模板里每个状态分支（含 idle/notavailable）都自带操作入口，无需在打开时重置。
+// 重新启动应用时主进程状态本就回到初始值，这里也不存在陈旧状态需要清理。
 
 const activeMenu = computed(() => {
   const path = route.path;

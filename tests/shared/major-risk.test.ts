@@ -4,6 +4,7 @@ import {
   formatCatalogCandidates,
   formatRecordSnippets,
   parseMajorRiskDraft,
+  isMajorRiskDraftParseFailed,
   parseMajorRiskMatchResult,
   isMajorRiskMatchParseFailed,
   resolveCatalogItemId,
@@ -140,6 +141,43 @@ describe('重大风险隐患 AI 草稿解析', () => {
     const ok = parseMajorRiskDraft(json, ['9.9.9.9']);
     expect(ok.catalogId).toBe('9.9.9.9');
     expect(ok.catalogTitle).toBe('模型编造的条目');
+  });
+
+  it('模型在 JSON 前带文字前言时仍能解析出三要素，不静默降级为空草稿', () => {
+    // 提示词要求「只输出一个 JSON 对象」，但模型常附「根据分析如下：」之类前言。
+    // 旧实现用 startsWith('{') 门槛把这类合法结果判成不解析 → verdict=pending、三要素全空，
+    // 且 parseFailed=false，调用方不提示重试，用户误以为是「待复核」。
+    const withPreamble = '根据清单条目与现场记录分析如下：' + JSON.stringify({
+      catalogId: '6.1.1.1', catalogTitle: '机房出入口访问控制措施缺失',
+      relevance: '与判定要点实质吻合', severity: '可导致未授权进入机房',
+      frequency: '现场多次出现门禁失效', verdict: 'major', conclusion: '判定为重大风险隐患',
+    });
+    const draft = parseMajorRiskDraft(withPreamble, ['6.1.1.1']);
+    expect(draft.verdict).toBe('major');
+    expect(draft.relevance).toContain('实质吻合');
+    expect(draft.severity).toContain('未授权');
+    expect(draft.frequency).toContain('多次');
+    expect(draft.catalogId).toBe('6.1.1.1');
+    expect(isMajorRiskDraftParseFailed(draft)).toBe(false);
+  });
+
+  it('围栏内带前言、多行文本也能解析（与第一阶段解析口径一致）', () => {
+    const fenced = '```json\n分析结论：\n{"verdict":"non_major","relevance":"r","severity":"s","frequency":"f"}\n```';
+    const draft = parseMajorRiskDraft(fenced);
+    expect(draft.verdict).toBe('non_major');
+    expect(draft.relevance).toBe('r');
+    expect(isMajorRiskDraftParseFailed(draft)).toBe(false);
+  });
+
+  it('完全无 JSON 的纯文本必须标记解析失败，不能伪装成合法待判定', () => {
+    const draft = parseMajorRiskDraft('无法判定，请补充现场材料');
+    expect(draft.verdict).toBe('pending');
+    expect(draft.relevance).toBe('');
+    expect(isMajorRiskDraftParseFailed(draft)).toBe(true);
+    // 合法但内容为空的 JSON 不是解析失败
+    expect(isMajorRiskDraftParseFailed(parseMajorRiskDraft('{}'))).toBe(false);
+    // 空输入同样属于解析失败（此前会被当作正常 pending）
+    expect(isMajorRiskDraftParseFailed(parseMajorRiskDraft(''))).toBe(true);
   });
 });
 

@@ -8,7 +8,7 @@ import * as path from 'path';
 import log from 'electron-log';
 import sharp from 'sharp';
 import { writeOperationLog } from '../utils/operation-log';
-import { validateDataPath, validateReadablePath } from '../utils/path-resolver';
+import { validateReadablePath } from '../utils/path-resolver';
 import { requireAuth, requireSession, requirePasswordChanged } from '../utils/auth-guard';
 import { wrap as globalWrap } from '../utils/ipc-wrapper';
 import { getDbPath } from '../main/paths';
@@ -31,9 +31,7 @@ import {
   HERDSMAN_DEFAULT_URL,
 } from '../services/herdsman.service';
 import {
-  extractTextFromImage,
   extractTextFromMultipleImages,
-  isOCREnabled,
   getSharedWorker,
   withOcrLock,
 } from '../services/ocr.service';
@@ -52,11 +50,14 @@ import {
   withMandatoryRecordRules,
   withMandatoryIssueDescRules,
 } from '../services/ai-prompt.service';
-import { ASSET_CATEGORIES } from '../../shared/asset-categories';
+import { ASSET_CATEGORIES, normalizeAssetQuantity } from '../../shared/asset-categories';
 import { SseDeltaParser } from '../../shared/ai-stream';
+import { AbortRegistry } from '../../shared/abort-registry';
 import { parseAssetsJson, parseDomainsJson } from '../../shared/ai-json-rescue';
 import { imageMimeFromBase64 } from '../../shared/image-mime';
 import { parseBatchResultsById } from '../../shared/batch-result-parser';
+import { AI_BATCH_SIZE, toItemProgress, toDoneProgress } from '../../shared/batch-progress';
+import { formatLocalDate } from '../../shared/date-utils';
 import { planAssetIdentifyBatches } from '../../shared/asset-identify-batch';
 import {
   CONTEXT_BUDGETS, isContextLengthError, friendlyAiError, clampText,
@@ -144,33 +145,17 @@ const STREAM_FIRST_BYTE_TIMEOUT_MS = 20_000;
 // 必须让用户能主动中断（选错文件 / 模型响应过慢等都该能中止）。
 let singleAnalyzeAbortController: AbortController | null = null;
 let batchScreenshotsAbortController: AbortController | null = null;
-let issueDescriptionAbortController: AbortController | null = null;
 let issueAbortController: AbortController | null = null;
 let batchIssueAbortController: AbortController | null = null;
-/**
- * 一组可取消 AI 任务的控制器注册表（S7/P11 修复）。
- * 旧实现每组只有一个全局引用，单条与批量互相覆盖：先启动的任务取消无效、云端继续计费。
- * 改为 Set 后：每个任务独立登记，cancelAll 会中止该组全部在途任务，
- * "取消"语义变成"停止这一组的所有分析"，不会出现取消漏网的任务。
- */
-class AbortRegistry {
-  private controllers = new Set<AbortController>();
-  register(controller: AbortController): void {
-    this.controllers.add(controller);
-  }
-  unregister(controller: AbortController): void {
-    this.controllers.delete(controller);
-  }
-  cancelAll(): boolean {
-    if (this.controllers.size === 0) return false;
-    for (const c of this.controllers) c.abort();
-    this.controllers.clear();
-    return true;
-  }
-}
+// 一组可取消 AI 任务的控制器注册表（S7/P11 修复）：每个任务独立登记，
+// cancelAll 中止该组全部在途任务，避免单条与批量互相覆盖导致取消漏网。
 const riskAnalysisAborts = new AbortRegistry();
 const riskLevelJudgeAborts = new AbortRegistry();
 const majorRiskAborts = new AbortRegistry();
+// 问题描述：单条 ai:analyzeIssueDescription 与批量 ai:batchAnalyzeIssueDescriptions
+// 共用 ai:cancelIssueDescription，必须各自登记，否则后启动的任务会覆盖先启动任务的控制器，
+// 且单条 finally 的置空会把批量仍在途的控制器引用清掉，取消按钮直接失效。
+const issueDescriptionAborts = new AbortRegistry();
 
 function sanitize<T>(obj: T): any {
   try {
@@ -690,7 +675,8 @@ async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSi
  * @param promptKey 批量提示词模板 key
  * @param systemContent 系统提示
  * @param isValid 判断单条结果是否有效（过滤空结果）
- * @param onProgress 进度回调 (当前批, 总批数)
+ * @param onProgress 进度回调 (当前批, 总批数, 条目总数)；条目总数供前端「分析进度列表」
+ *        按条目级换算逐条点亮，避免批号与条目序号错配
  * @param signal 取消信号
  * @returns { byId, partial, failedBatches } —— byId 为 issueId→结果对象
  */
@@ -699,12 +685,12 @@ async function runBatchAiGeneric(params: {
   promptKey: string;
   systemContent: string;
   isValid: (item: any) => boolean;
-  onProgress: (currentBatch: number, totalBatches: number) => void;
+  onProgress: (currentBatch: number, totalBatches: number, totalItems: number) => void;
   signal: AbortSignal;
   temperature?: number;
 }): Promise<{ byId: Map<string, any>; partial: boolean; failedBatches: number }> {
   const { blocks, promptKey, systemContent, isValid, onProgress, signal } = params;
-  const BATCH_SIZE = 5;
+  const BATCH_SIZE = AI_BATCH_SIZE;
   const byId = new Map<string, any>();
   let partial = false;
   let failedBatches = 0;
@@ -719,7 +705,7 @@ async function runBatchAiGeneric(params: {
   const totalBatches = Math.max(1, Math.ceil(blocks.length / BATCH_SIZE));
   for (let bi = 0; bi < totalBatches; bi++) {
     if (signal.aborted) break;
-    onProgress(bi + 1, totalBatches);
+    onProgress(bi + 1, totalBatches, blocks.length);
     const batchBlocks = blocks.slice(bi * BATCH_SIZE, (bi + 1) * BATCH_SIZE);
     const problemList = batchBlocks.map((b, i) => `--- 问题 ${bi * BATCH_SIZE + i + 1} ---\n${b}`).join('\n\n');
     const rawTemplate = await getPromptTemplate(promptKey as any);
@@ -1627,6 +1613,7 @@ export function registerAIHandlers(): void {
         messages,
         temperature,
       });
+      // 与上面两条分支一致：透传取消信号，否则旧式单模型配置下「停止生成」会一直等到超时
       const response = await aiFetchWithTimeout(apiUrl, {
         method: 'POST',
         headers: {
@@ -1634,7 +1621,7 @@ export function registerAIHandlers(): void {
           'Authorization': `Bearer ${apiKey}`,
         },
         body: requestBody,
-      });
+      }, undefined, signal);
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '');
@@ -2311,12 +2298,10 @@ export function registerAIHandlers(): void {
     return sanitize({ success: true, data: { canceled: false } });
   });
 
-  // 主动中断当前正在进行的「问题描述」AI 分析（单条或批量内的一条）。
+  // 主动中断当前正在进行的「问题描述」AI 分析（单条与批量共用此通道）。
   ipcMain.handle('ai:cancelIssueDescription', async (_event) => {
     assertTrusted(_event);
-    if (issueDescriptionAbortController) {
-      issueDescriptionAbortController.abort();
-      issueDescriptionAbortController = null;
+    if (issueDescriptionAborts.cancelAll()) {
       return sanitize({ success: true, data: { canceled: true } });
     }
     return sanitize({ success: true, data: { canceled: false } });
@@ -2993,7 +2978,8 @@ export function registerAIHandlers(): void {
     if (issues.length === 0) return sanitize({ success: false, error: { code: 'NO_ISSUES', message: '没有问题' } });
 
     const controller = new AbortController();
-    issueDescriptionAbortController = controller; // 复用现有 cancelIssueDescription 通道，前端取消按钮可中断批量
+    // 与单条共用 cancelIssueDescription 通道；独立登记，避免覆盖先启动任务的控制器
+    issueDescriptionAborts.register(controller);
     const results: Array<{ issueId: string; content: string; success: boolean; error?: string }> = [];
     try {
       const blocks = issues.map(issue =>
@@ -3005,8 +2991,9 @@ export function registerAIHandlers(): void {
         promptKey: 'batch_issue_desc',
         systemContent: '你是专业的等级保护测评师。为每条问题各提炼一句客观问题描述（不超过50字），只写客观现状、不写风险或后果，issueId 原样对应，只输出 JSON。',
         isValid: (item: any) => typeof item.description === 'string' && !!item.description.trim(),
-        onProgress: (cur, total) => sendProgress({
-          stage: 'analyzing', message: `正在分析第 ${cur}/${total} 批`, percent: Math.round(((cur - 1) / total) * 100), current: cur, total,
+        onProgress: (cur, total, totalItems) => sendProgress({
+          stage: 'analyzing', message: `正在分析第 ${cur}/${total} 批`,
+          ...toItemProgress({ currentBatch: cur, totalItems, base: 'one-based' }),
         }),
         signal: controller.signal,
       });
@@ -3020,16 +3007,14 @@ export function registerAIHandlers(): void {
       sendProgress({
         stage: canceled ? 'canceled' : 'done',
         message: canceled ? '已取消' : '分析完成',
-        percent: 100,
-        current: issues.length,
-        total: issues.length,
+        ...toDoneProgress(issues.length),
       });
       return sanitize({ success: true, data: { results, canceled } });
     } catch (error: any) {
       log.error('[ai:batchAnalyzeIssueDescriptions] 错误:', error?.message);
       return sanitize({ success: false, error: { code: 'AI_BATCH_ISSUE_DESC_ERROR', message: error?.message || '批量分析失败' } });
     } finally {
-      if (issueDescriptionAbortController === controller) issueDescriptionAbortController = null;
+      issueDescriptionAborts.unregister(controller);
     }
   });
 
@@ -3087,7 +3072,7 @@ export function registerAIHandlers(): void {
       // 使用云端模型列表做故障转移（失败自动切换下一模型）。
       // 外层 AbortController 容许用户取消时立即中断底层云端请求，而不是干等超时。
       const controller = new AbortController();
-      issueDescriptionAbortController = controller;
+      issueDescriptionAborts.register(controller);
       let runResult: any;
       try {
         runResult = await runWithFailover(config, mode, {
@@ -3104,7 +3089,7 @@ export function registerAIHandlers(): void {
           }),
         }, controller.signal);
       } finally {
-        issueDescriptionAbortController = null;
+        issueDescriptionAborts.unregister(controller);
       }
       let content = runResult.content;
       // 移除所有前导换行符和回车符
@@ -3228,12 +3213,10 @@ export function registerAIHandlers(): void {
         promptKey: 'batch_risk_analysis',
         systemContent: '你是网络安全等级保护测评专家。严格依据每条问题事实各写一段"可能导致……的风险"分析，issueId 原样对应，只输出 JSON。',
         isValid: (item: any) => typeof item.analysis === 'string' && !!item.analysis.trim(),
-        onProgress: (cur, total) => sendProgress({
+        onProgress: (cur, total, totalItems) => sendProgress({
           stage: 'analyzing',
           message: `正在分析第 ${cur}/${total} 批（每批最多5条）`,
-          percent: Math.round(((cur - 1) / total) * 100),
-          current: cur,
-          total,
+          ...toItemProgress({ currentBatch: cur, totalItems, base: 'one-based' }),
         }),
         signal: controller.signal,
         temperature: 0.3,
@@ -3379,12 +3362,10 @@ export function registerAIHandlers(): void {
         promptKey: 'batch_major_risk_match',
         systemContent: '你是网络安全等级保护测评专家。本阶段只判断问题是否实质命中给定清单条目，catalogId 原样取自候选不得编造，issueId 原样对应；严禁三要素分析与最终判定。只输出 JSON。',
         isValid: (item: any) => item?.matched === true || item?.matched === false || typeof item?.matched === 'string',
-        onProgress: (cur, total) => sendProgress({
+        onProgress: (cur, total, totalItems) => sendProgress({
           stage: 'matching',
           message: `正在识别第 ${cur}/${total} 批（每批最多5条，含现场记录检索）`,
-          percent: Math.round(((cur - 1) / total) * 100),
-          current: cur,
-          total,
+          ...toItemProgress({ currentBatch: cur, totalItems, base: 'zero-based' }),
         }),
         signal: controller.signal,
         temperature: 0.2,
@@ -3568,12 +3549,10 @@ export function registerAIHandlers(): void {
         promptKey: 'batch_major_risk',
         systemContent: '你是网络安全等级保护测评专家。严格按每条问题的清单候选与全系统现场记录做三要素分析，catalogId 原样取自候选不得编造，issueId 原样对应，只输出 JSON。',
         isValid: (item: any) => ['major', 'non_major', 'pending'].includes(String(item.verdict || '')),
-        onProgress: (cur, total) => sendProgress({
+        onProgress: (cur, total, totalItems) => sendProgress({
           stage: 'analyzing',
           message: `正在识别第 ${cur}/${total} 批（每批最多5条，含现场记录检索）`,
-          percent: Math.round(((cur - 1) / total) * 100),
-          current: cur,
-          total,
+          ...toItemProgress({ currentBatch: cur, totalItems, base: 'zero-based' }),
         }),
         signal: controller.signal,
         temperature: 0.2,
@@ -3727,12 +3706,10 @@ export function registerAIHandlers(): void {
         promptKey: 'batch_risk_level',
         systemContent: '你是网络安全等级保护测评专家。严格依据每条问题的判定指引候选与事实定级，matchedId 原样取自候选、不得编造，issueId 原样对应，只输出 JSON。',
         isValid: (item: any) => ['high', 'medium', 'low'].includes(String(item.level || '').toLowerCase()),
-        onProgress: (cur, total) => sendProgress({
+        onProgress: (cur, total, totalItems) => sendProgress({
           stage: 'analyzing',
           message: `正在按判定指引定级 第 ${cur}/${total} 批（每批最多5条）`,
-          percent: Math.round(((cur - 1) / total) * 100),
-          current: cur,
-          total,
+          ...toItemProgress({ currentBatch: cur, totalItems, base: 'zero-based' }),
         }),
         signal: controller.signal,
         temperature: 0.2,
@@ -3848,15 +3825,13 @@ export function registerAIHandlers(): void {
         promptKey: 'batch_rectify_suggestion',
         systemContent: '你是专业的等级保护测评师。为每条问题各写一段连贯的整改建议（含具体措施），issueId 原样对应，只输出 JSON。',
         isValid: (item: any) => typeof item.suggestion === 'string' && !!item.suggestion.trim(),
-        onProgress: (cur, batches) => {
+        onProgress: (cur, batches, totalItems) => {
           // 兼容全局取消标志
           if (batchIssueCancelRequested && !controller.signal.aborted) controller.abort();
           sendProgress({
             stage: 'analyzing',
             message: `正在分析第 ${cur}/${batches} 批（每批最多5条）`,
-            percent: Math.round(((cur - 1) / batches) * 100),
-            current: (cur - 1) * 5 + 1,
-            total,
+            ...toItemProgress({ currentBatch: cur, totalItems, base: 'one-based' }),
           });
         },
         signal: controller.signal,
@@ -3929,38 +3904,8 @@ export function registerAIHandlers(): void {
     return sanitize({ success: true, data: { canceled: true } });
   });
 
-  // OCR 相关 IPC 处理器
-  ipcMain.handle('ocr:extractText', async (_event, imagePath: string, options?: any) => {
-    assertTrusted(_event);
-    requireSession(_event);
-    try {
-      const safePath = await validateDataPath(imagePath);
-      const result = await extractTextFromImage(safePath, options);
-      return sanitize({ success: true, data: result });
-    } catch (err: any) {
-      log.error('[OCR] 提取文本失败:', err.message);
-      return sanitize({ success: false, error: { code: 'OCR_ERROR', message: err.message } });
-    }
-  });
-
-  ipcMain.handle('ocr:extractTextFromMultiple', async (_event, imagePaths: string[], options?: any) => {
-    assertTrusted(_event);
-    requireSession(_event);
-    try {
-      const safePaths = await Promise.all(imagePaths.map((p: string) => validateDataPath(p)));
-      const results = await extractTextFromMultipleImages(safePaths, options);
-      return sanitize({ success: true, data: results });
-    } catch (err: any) {
-      log.error('[OCR] 批量提取文本失败:', err.message);
-      return sanitize({ success: false, error: { code: 'OCR_ERROR', message: err.message } });
-    }
-  });
-
-  ipcMain.handle('ocr:isEnabled', async (_event) => {
-    assertTrusted(_event);
-    requireSession(_event);
-    return sanitize({ success: true, data: isOCREnabled() });
-  });
+  // OCR 能力由 ai:chat / ai:chatStream 内部按需调用；旧 ocr:* 通道未在 preload 暴露，
+  // 属不可达的死通道，已移除以免留下无调用方的文件读取入口。
 
   // 获取云端模型列表
   ipcMain.handle('ai:getModels', async (event) =>
@@ -4693,14 +4638,13 @@ export function registerAIHandlers(): void {
           if (identifyTemplate.includes('evidence') && !evidence) continue;
           const category = categoryIds.has(String(item.category)) ? String(item.category) : 'other_asset';
           if (allAssets.some(a => a.category === category && a.name === name.slice(0, 100))) continue;
-          const quantityNum = Number(item.quantity);
           allAssets.push({
             category,
             name: name.slice(0, 100),
             os: String(item.os || '').slice(0, 100),
             version: String(item.version || '').slice(0, 100),
             ip: String(item.ip || '').slice(0, 100),
-            quantity: Number.isFinite(quantityNum) && quantityNum >= 1 ? Math.floor(quantityNum) : 1,
+            quantity: normalizeAssetQuantity(item.quantity),
             importance: importanceSet.has(String(item.importance)) ? String(item.importance) : 'medium',
             isVirtual: item.isVirtual === true || item.isVirtual === 'true' || item.isVirtual === 1,
             dbSystem: String(item.dbSystem || '').slice(0, 100),
@@ -5005,7 +4949,7 @@ export function registerAIHandlers(): void {
     const now = Date.now();
     const date30DaysAgo = new Date(now - 30 * 24 * 3600 * 1000).toISOString();
     const date6MonthsAgo = new Date(now - 6 * 30 * 24 * 3600 * 1000).toISOString();
-    const dateToday = new Date(now).toISOString().slice(0, 10);
+    const dateToday = formatLocalDate(new Date(now));
 
     // 逾期整改：status 非 resolved/closed 且 rectificationDeadline < 今天
     let overdueCount = 0, highOverdue = 0, medOverdue = 0, lowOverdue = 0;

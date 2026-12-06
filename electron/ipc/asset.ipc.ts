@@ -11,7 +11,8 @@ import { getRowMaxHeight, styleCell } from '../utils/excel-helper';
 import { ASSET_CATEGORY_NAMES, ASSET_IMPORTANCE_MAP, ASSET_COLUMNS_MAP, ASSET_CATEGORY_ORDER, ASSET_EXAMPLE_DATA, sanitizeSheetName } from '../utils/excel-config';
 import { writeOperationLog } from '../utils/operation-log';
 import { wrap } from '../utils/ipc-wrapper';
-import { ASSET_CATEGORIES, ASSET_CATEGORY_IDS, resolveAssetCategoryFromSheet, resolveAssetCategoryByName } from '../../shared/asset-categories';
+import { ASSET_CATEGORIES, ASSET_CATEGORY_IDS, resolveAssetCategoryFromSheet, resolveAssetCategoryByName, normalizeAssetQuantity } from '../../shared/asset-categories';
+import { formatLocalDate } from '../../shared/date-utils';
 
 // 默认不作为测评对象的分类
 const NON_ASSESSMENT_CATEGORIES = ['sys_doc', 'other_asset', 'crypto_product', 'security_personnel'];
@@ -643,7 +644,7 @@ export function registerAssetHandlers(): void {
             version: getCellString(row, 'version'),
             deviceUsage: getCellString(row, 'deviceUsage'),
             ip: getCellString(row, 'ip'),
-            quantity: parseInt(getCellString(row, 'quantity') || '1', 10),
+            quantity: normalizeAssetQuantity(getCellString(row, 'quantity')),
             description: getCellString(row, 'description'),
             importance,
             isVirtual: getCellBool(row, 'isVirtual'),
@@ -793,7 +794,7 @@ export function registerAssetHandlers(): void {
         }
 
         const result = await dialog.showSaveDialog({
-          defaultPath: `${projectName}_系统构成_全部资产_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`,
+          defaultPath: `${projectName}_系统构成_全部资产_${formatLocalDate().replace(/-/g, '')}.xlsx`,
           filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],
         });
         if (result.canceled || !result.filePath) {
@@ -814,7 +815,7 @@ export function registerAssetHandlers(): void {
         await buildSheet(worksheet, category, assets);
 
         const result = await dialog.showSaveDialog({
-          defaultPath: `${projectName}_系统构成_${categoryName}_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`,
+          defaultPath: `${projectName}_系统构成_${categoryName}_${formatLocalDate().replace(/-/g, '')}.xlsx`,
           filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],
         });
         if (result.canceled || !result.filePath) {
@@ -867,7 +868,7 @@ export function registerAssetHandlers(): void {
         });
       }
 
-      const timestamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const timestamp = formatLocalDate().replace(/-/g, '');
       const result = await dialog.showSaveDialog({
         defaultPath: `系统构成导入模板_${timestamp}.xlsx`,
         filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],

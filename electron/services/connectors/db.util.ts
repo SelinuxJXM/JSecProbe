@@ -164,7 +164,9 @@ const SQL_WRITE_MARKERS = [
   'REVOKE',
   'MERGE',
   'RENAME',
-  'COMMENT',
+  // SQL 标准写法为 COMMENT ON ...；单词 COMMENT 也常作为列名出现（SELECT comment FROM t），
+  // 不能单独作为写标记，否则合法只读查询会被误拦。
+  'COMMENT ON',
   'CALL',
   'DO ',
   'SET ',
@@ -220,6 +222,26 @@ export function assertSafeShellCommand(cmd: string): void {
   }
 }
 
+/**
+ * 把字符串字面量、引号标识符与注释替换成等长空白，供关键词检测使用。
+ *
+ * 历史 bug：写标记用的是 `upper.includes(marker)` 子串匹配，合法只读语句被误伤：
+ *   - `SELECT ... OFFSET 10` 含 "SET " → 判为写操作；
+ *   - `SELECT updated_at FROM t` 含 "UPDATE" → 判为写操作；
+ *   - `SELECT * FROM t WHERE name LIKE '%update%'` 同样命中。
+ * 这些是等保核查的高频语句形态，误伤等于功能不可用。这里先遮蔽字面量/标识符，
+ * 再按词边界匹配写标记：既能放行上述语句，也不放松对真实写操作的拦截。
+ */
+function maskSqlLiterals(sql: string): string {
+  return sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:''|\\.|[^'\\])*'/g, ' ')
+    .replace(/"(?:""|[^"])*"/g, ' ')
+    .replace(/`(?:``|[^`])*`/g, ' ')
+    .replace(/\[(?:[^\]]|\]\])*\]/g, ' ');
+}
+
 export function assertReadonlySql(sql: string): void {
   const trimmed = sql.replace(/^\s+/, '');
   const upper = trimmed.toUpperCase();
@@ -229,9 +251,13 @@ export function assertReadonlySql(sql: string): void {
   if (!allowedPrefix.test(upper)) {
     throw new Error(`仅允许执行只读核查语句（SELECT/SHOW 等），已拦截: ${sql.slice(0, 120)}`);
   }
+  // 词边界必须同时避开字母/数字/下划线，才能把 OFFSET/updated_at 与 SET/UPDATE 区分开。
+  const maskedUpper = maskSqlLiterals(trimmed).toUpperCase();
   for (const marker of SQL_WRITE_MARKERS) {
-    if (upper.includes(marker)) {
-      throw new Error(`检测到疑似写操作（${marker.trim()}），已拦截: ${sql.slice(0, 120)}`);
+    const word = marker.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const markerRe = new RegExp(`(^|[^A-Z0-9_])${word}(?![A-Z0-9_])`);
+    if (markerRe.test(maskedUpper)) {
+      throw new Error(`检测到疑似写操作（${word}），已拦截: ${sql.slice(0, 120)}`);
     }
   }
 }
