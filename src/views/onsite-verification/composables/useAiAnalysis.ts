@@ -354,6 +354,10 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
 
   // 内部定时器（用于组件卸载时清理）
   let autoSaveTimer: number | null = null;
+  /** 批量分析完成后的延迟关窗定时器：新一轮分析或组件卸载时必须撤销 */
+  let batchCloseTimer: number | null = null;
+  /** 批量分析运行序号：延迟回调据此识别自己是否已过期 */
+  let batchRunToken = 0;
 
   /**
    * 清理内部定时器（应在组件 onBeforeUnmount 时调用）
@@ -363,6 +367,12 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
       clearTimeout(autoSaveTimer);
       autoSaveTimer = null;
     }
+    if (batchCloseTimer !== null) {
+      clearTimeout(batchCloseTimer);
+      batchCloseTimer = null;
+    }
+    // 令牌递增，使任何尚在队列里的延迟回调都失效
+    batchRunToken++;
   }
 
   /**
@@ -875,6 +885,13 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
       return;
     }
 
+    // 新一轮开始前撤销上一轮的延迟关窗定时器并递增令牌：
+    // 否则上一轮完成时的 1s 定时器会在新一轮进度弹窗打开后把它误关掉。
+    if (batchCloseTimer !== null) {
+      clearTimeout(batchCloseTimer);
+      batchCloseTimer = null;
+    }
+    const runToken = ++batchRunToken;
     batchAiLoading.value = true;
     batchCancelled.value = false;
     batchAiProgress.value = {
@@ -1144,11 +1161,12 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
           current: batchAiProgress.value.totalItems,
           message: saved ? '分析完成并已保存' : '填入完成但保存失败',
         };
-        setTimeout(() => {
-          if (!batchCancelled.value) {
-            batchAiProgress.value = { ...batchAiProgress.value, visible: false };
-            batchAiMinimized.value = false;
-          }
+        batchCloseTimer = window.setTimeout(() => {
+          batchCloseTimer = null;
+          // 只有「仍是本轮、且用户未取消」时才关窗；中途已开始新一轮则直接放弃
+          if (runToken !== batchRunToken || batchCancelled.value) return;
+          batchAiProgress.value = { ...batchAiProgress.value, visible: false };
+          batchAiMinimized.value = false;
         }, 1000);
       } else {
         if (batchCancelled.value) {

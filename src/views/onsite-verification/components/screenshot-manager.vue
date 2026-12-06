@@ -255,9 +255,15 @@ function previewScreenshot(path: string) {
   openFilePreview(fileInfo);
 }
 
+// 序号令牌：readText/readWord/getBase64 为异步 IPC，快速切换预览文件时旧响应可能
+// 晚于新文件返回而覆盖界面；每次打开自增，仅最新一次允许写回状态。
+let previewOpenSeq = 0;
+
 async function openFilePreview(fileInfo: { name: string; path: string; fileType: string }) {
+  const seq = ++previewOpenSeq;
   previewFile.value = fileInfo;
   previewFileSrc.value = '';
+  previewTextContent.value = '';
   previewError.value = '';
   previewLoading.value = true;
   previewDialogVisible.value = true;
@@ -265,15 +271,17 @@ async function openFilePreview(fileInfo: { name: string; path: string; fileType:
   if (fileInfo.fileType === 'text') {
     try {
       const res = await window.api.screenshot.readText({ filePath: fileInfo.path });
+      if (seq !== previewOpenSeq) return;
       if (res.success && res.data) {
         previewTextContent.value = res.data.content;
       } else {
         previewError.value = '无法读取文本文件';
       }
     } catch {
+      if (seq !== previewOpenSeq) return;
       previewError.value = '无法读取文本文件';
     } finally {
-      previewLoading.value = false;
+      if (seq === previewOpenSeq) previewLoading.value = false;
     }
     return;
   }
@@ -281,21 +289,24 @@ async function openFilePreview(fileInfo: { name: string; path: string; fileType:
   if (fileInfo.fileType === 'word') {
     try {
       const res = await window.api.screenshot.readWord({ filePath: fileInfo.path });
+      if (seq !== previewOpenSeq) return;
       if (res.success && res.data) {
         previewTextContent.value = res.data.content;
       } else {
         previewError.value = res.error?.message || '无法读取Word文档';
       }
     } catch (err: any) {
+      if (seq !== previewOpenSeq) return;
       previewError.value = err.message || '无法读取Word文档';
     } finally {
-      previewLoading.value = false;
+      if (seq === previewOpenSeq) previewLoading.value = false;
     }
     return;
   }
 
   try {
     const res = await window.api.screenshot.getBase64({ filePath: fileInfo.path });
+    if (seq !== previewOpenSeq) return;
     if (res.success && res.data?.base64) {
       const mimeType = res.data.mimeType || (fileInfo.fileType === 'pdf' ? 'application/pdf' : 'image/png');
       previewFileSrc.value = `data:${mimeType};base64,${res.data.base64}`;
@@ -303,9 +314,10 @@ async function openFilePreview(fileInfo: { name: string; path: string; fileType:
       previewError.value = '无法加载文件';
     }
   } catch (error: any) {
+    if (seq !== previewOpenSeq) return;
     previewError.value = '文件加载失败：' + (error.message || '未知错误');
   } finally {
-    previewLoading.value = false;
+    if (seq === previewOpenSeq) previewLoading.value = false;
   }
 }
 

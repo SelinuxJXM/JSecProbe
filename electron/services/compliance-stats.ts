@@ -4,6 +4,7 @@
 import { eq, and, inArray, lte, gte } from 'drizzle-orm';
 import { getDb } from '../db';
 import * as schema from '../db/schema';
+import { parseExtensionTypeCodes } from '../../shared/extension-type';
 
 // 与 standard.ipc.ts 保持一致的内置域名显示表（兜底）
 const DOMAIN_NAMES: Record<string, { name: string; icon: string }> = {
@@ -90,11 +91,10 @@ export async function computeComplianceStats(projectId: string, standardId: stri
   // 等级：用 ?? 兜底（避免 level=0 被 || 误判为 3）
   const rawLevel = Number(project.level);
   const level = Number.isFinite(rawLevel) && rawLevel > 0 ? rawLevel : 3;
-  // extensionType 是逗号分隔多值（如 "cloud,mobile"），不能用 eq 当单值匹配，
-  // 否则多扩展项目只统计通用要求项，扩展项全被漏掉。
-  const extCodes = String(project.extensionType || '')
-    .split(',').map(t => t.trim()).filter(Boolean);
-  const effectiveExtTypes = [...new Set(['general', ...extCodes])];
+  // extensionType 在 projects 表存中文名（如"云计算安全扩展要求"），而
+  // assessment_items.extension_type 存 code（如 cloud），必须先经映射再匹配。
+  // 原实现直接把中文名当 code 用，导致多选扩展项目的扩展项全部漏统计。
+  const effectiveExtTypes = parseExtensionTypeCodes(project.extensionType);
 
   // 适用条目
   const items = await db

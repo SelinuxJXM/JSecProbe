@@ -8,6 +8,7 @@ import { writeOperationLog } from '../utils/operation-log';
 import { wrap } from '../utils/ipc-wrapper';
 import { cascadeDeleteProject, cleanupTopologyAttachments } from './project.ipc';
 import { deriveGroupStatus, syncGroupStatusFromSystems } from '../services/project-status.service';
+import { findProjectNoConflict } from '../../shared/project-no';
 
 /**
  * 项目分组（委托 / 合同批次）IPC。
@@ -157,8 +158,8 @@ export function registerProjectGroupHandlers(): void {
     const projectNo = String(data.projectNo || '').trim() || await nextProjectNo();
     // P7：客户端传入的编号必须判重，否则并发/手工编号会撞号导致台账混乱
     const dup = await db.select({ id: schema.projectGroups.id })
-      .from(schema.projectGroups).where(eq(schema.projectGroups.projectNo, projectNo)).limit(1);
-    if (dup.length > 0) throw new Error(`项目编号 ${projectNo} 已存在，请更换`);
+      .from(schema.projectGroups).where(eq(schema.projectGroups.projectNo, projectNo)).all();
+    if (findProjectNoConflict(dup.map(r => r.id))) throw new Error(`项目编号 ${projectNo} 已存在，请更换`);
 
     await db.insert(schema.projectGroups).values({
       id,
@@ -195,6 +196,17 @@ export function registerProjectGroupHandlers(): void {
       startDate, endDate, description, status, sortOrder,
     } = data || {};
     if (name !== undefined && !String(name).trim()) throw new Error('项目名称不能为空');
+
+    // 与 create 同口径判重：编号无数据库唯一约束，update 若不校验可把两个分组改成同号。
+    // 传了空串则跳过（保持原值，不生成新号——与 create 的留空自动生成语义区分，编辑不擅自改号）。
+    if (projectNo !== undefined && projectNo !== null && String(projectNo).trim()) {
+      const dup = await db.select({ id: schema.projectGroups.id })
+        .from(schema.projectGroups).where(eq(schema.projectGroups.projectNo, projectNo)).all();
+      // 排除自身：仅改名称/其它字段时前端会回传原编号，不应判为冲突
+      if (findProjectNoConflict(dup.map(r => r.id), id)) {
+        throw new Error(`项目编号 ${projectNo} 已存在，请更换`);
+      }
+    }
 
     await db.update(schema.projectGroups)
       .set({

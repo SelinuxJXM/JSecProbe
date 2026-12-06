@@ -28,6 +28,25 @@ export const ASSET_CATEGORIES: readonly AssetCategoryDef[] = [
 // 资产分类的标准展示顺序
 export const ASSET_CATEGORY_ORDER: readonly string[] = ASSET_CATEGORIES.map((c) => c.id);
 
+/**
+ * 问题清单/整改建议沿用的历史资产类型排序（9 类）。
+ *
+ * 与 ASSET_CATEGORY_ORDER（系统构成 13 类）不同：问题清单页面、默认分页排序、
+ * 生成问题与整改建议 Excel 必须共用同一份历史口径，避免一处改了其余处漂移。
+ * 本常量只收敛既有顺序，不改变用户当前看到的排序结果。
+ */
+export const ISSUE_ASSET_TYPE_ORDER: readonly string[] = [
+  'network_device',
+  'security_device',
+  'server_storage',
+  'sys_doc',
+  'management_platform',
+  'business_app',
+  'terminal',
+  'data_resource',
+  'data_category',
+];
+
 /** 合法分类 id 集合，用于校验导入/AI 给出的分类，防止非法值落库后"资产凭空消失" */
 export const ASSET_CATEGORY_IDS: ReadonlySet<string> = new Set(ASSET_CATEGORIES.map((c) => c.id));
 
@@ -101,6 +120,21 @@ export function resolveAssetCategoryFromSheet(sheetName: string | undefined | nu
   const exact2 = ASSET_CATEGORIES.find((c) => c.name.replace(/[\/／]/g, '-') === normalized);
   if (exact2) return exact2.id;
   return resolveAssetCategoryByName(trimmed);
+}
+
+/**
+ * 资产数量归一化：Excel 导入与 AI 资产识别必须共用同一口径。
+ *
+ * 历史 bug：Excel 导入用 `parseInt(cell || '1', 10)`，当单元格填入无法解析的文本
+ * （如"若干""一批"）时得到 NaN，写入 `quantity INTEGER NOT NULL` 抛约束错误；
+ * 批量导入分批 INSERT 且无事务，导致"前几批已落库 + 当前批失败"的部分导入。
+ * AI 识别路径则已有 isFinite 兜底。这里收敛为单一函数，杜绝两处口径漂移。
+ *
+ * 规则：非有限数、小于 1、无法解析一律回退 1；合法值向下取整（数量为正整数）。
+ */
+export function normalizeAssetQuantity(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
 }
 
 // 「安全计算环境」域下存在「按资产类型预置」的分类（共 7 类）；

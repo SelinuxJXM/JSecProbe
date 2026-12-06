@@ -289,10 +289,10 @@
             <div class="settings-section-title" style="margin-bottom: 0">操作日志</div>
           </div>
           <div class="toolbar-right">
-            <el-select v-model="logModule" style="width: 140px" placeholder="模块筛选" clearable @change="loadLogs">
+            <el-select v-model="logModule" style="width: 140px" placeholder="模块筛选" clearable @change="handleLogFilterChange">
               <el-option v-for="m in logModules" :key="m.value" :label="m.label" :value="m.value" />
             </el-select>
-            <el-select v-model="logAction" style="width: 120px" placeholder="操作筛选" clearable @change="loadLogs">
+            <el-select v-model="logAction" style="width: 120px" placeholder="操作筛选" clearable @change="handleLogFilterChange">
               <el-option v-for="a in logActions" :key="a.value" :label="a.label" :value="a.value" />
             </el-select>
             <el-button :icon="Refresh" @click="loadLogs">刷新</el-button>
@@ -1039,6 +1039,15 @@ async function loadLogs() {
   } finally {
     logLoading.value = false;
   }
+}
+
+/**
+ * 切换筛选条件必须回到第 1 页：否则停留在第 5 页时筛选，仍用 page=5 请求，
+ * 返回空列表且 el-pagination 只钳制页码、不触发 current-change，列表会一直空白。
+ */
+function handleLogFilterChange() {
+  logPage.value = 1;
+  loadLogs();
 }
 
 function loadSettings() {

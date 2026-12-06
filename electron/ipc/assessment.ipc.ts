@@ -17,6 +17,8 @@ import { validateReadablePath } from '../utils/path-resolver';
 import type { ExcelSheetInfo } from '../../shared/types';
 import { shouldIncludeGlobalSheet } from '../../shared/export-scope';
 import { computeAssessmentProgress } from '../services/assessment-progress';
+import { formatLocalDate } from '../../shared/date-utils';
+import { resolveExtensionGroups, type ExtensionGroup } from '../../shared/extension-groups';
 
 // 国标 fallback：域 ID → sheet 名（用于测评 Excel 导出/导入）
 // 改造：行标项目通过 std.domainsMeta 中每个域的 name/sheetName 动态覆盖
@@ -182,6 +184,28 @@ async function loadCategoryDomainMap(standardId: string): Promise<Record<string,
     log.warn('加载 categoryDomainMap 失败，使用国标 fallback:', err);
   }
   return result;
+}
+
+/**
+ * 按标准 ID 加载扩展分组（含行标行业扩展），供「两处导出 + 一处导入」共用。
+ *
+ * 此前两处导出各自内联一份 domainsMeta 解析、导入端又硬编码国标 7 组并按项目中文
+ * 扩展类型过滤，导致行标行业扩展项「导得出去、导不回来」。这里统一收口：
+ * 查库失败或 domainsMeta 损坏时回落到国标 7 组并留痕，与导出侧历史行为一致。
+ */
+async function loadExtensionGroups(standardId: string): Promise<ExtensionGroup[]> {
+  try {
+    if (!standardId) return resolveExtensionGroups(null);
+    const db = getDb();
+    const [std] = await db
+      .select({ domainsMeta: schema.standards.domainsMeta })
+      .from(schema.standards)
+      .where(eq(schema.standards.id, standardId));
+    return resolveExtensionGroups(std?.domainsMeta ?? null);
+  } catch (e) {
+    log.warn('[assessment] standards.domainsMeta 解析失败，已回退到默认扩展分组:', e);
+    return resolveExtensionGroups(null);
+  }
 }
 
 export function registerAssessmentHandlers(): void {
@@ -469,49 +493,9 @@ export function registerAssessmentHandlers(): void {
       // 传入 project.id（函数内部据此解析项目绑定的标准，再读取 domainsMeta 中的额外安全域）
       const DOMAIN_SHEETS = await loadProjectDomainSheets(project.id);
 
-      // 扩展 groups：优先从标准 domainsMeta 中 domainType / extensionTypes 动态生成；缺省保留国标 7 组兼容
-      let EXTENSION_GROUPS = [
-        { key: 'general', label: '安全通用要求' },
-        { key: 'cloud', label: '云计算安全扩展要求' },
-        { key: 'mobile', label: '移动互联安全扩展要求' },
-        { key: 'iot', label: '物联网安全扩展要求' },
-        { key: 'industrial', label: '工业控制系统安全扩展要求' },
-        { key: 'bigdata', label: '大数据安全扩展要求（国标附录）' },
-        { key: 'cii', label: '关键信息基础设施安全扩展要求' },
-      ];
-      try {
-        const [std] = await db
-          .select({ domainsMeta: schema.standards.domainsMeta })
-          .from(schema.standards)
-          .where(eq(schema.standards.id, standardId));
-        if (std?.domainsMeta) {
-          const arr: any[] = (() => {
-            try { return JSON.parse(std.domainsMeta); } catch { return []; }
-          })();
-        if (Array.isArray(arr) && arr.length > 0) {
-            const seen = new Set<string>(['general']);
-            const groups: Array<{ key: string; label: string }> = [{ key: 'general', label: '安全通用要求' }];
-            for (const d of arr) {
-              const key = typeof d?.extensionType === 'string' && d.extensionType
-                ? d.extensionType
-                : (typeof d?.domainType === 'string' && d.domainType !== 'national' ? d.domainType : '');
-              const label = typeof d?.extensionLabel === 'string' && d.extensionLabel
-                ? d.extensionLabel
-                : (typeof d?.name === 'string' ? d.name : key);
-              if (!key || seen.has(key)) continue;
-              groups.push({ key, label });
-              seen.add(key);
-            }
-            if (groups.length > 1) EXTENSION_GROUPS = groups;
-          }
-        }
-      } catch (e) {
-        // 4.2：回退到默认扩展分组是合理降级，但完全无声会让"行标扩展域整组丢失"
-        // 变成无法察觉的故障 —— 用户只会看到测评项变少，不会知道是解析失败
-        log.warn('[assessment] standards.domainsMeta 解析失败，已回退到默认扩展分组:', e);
-      }
-
-      // 使用标准全部扩展分组（含行业扩展），避免行标项目因 EXT_TYPE_MAP 无映射而漏掉 items
+      // 与导入端共用同一口径：按项目标准的 domainsMeta 动态生成扩展分组（含行标行业扩展），
+      // 避免「导出含行业扩展项、导入却按国标 7 组过滤」导致往返丢数据
+      const EXTENSION_GROUPS = await loadExtensionGroups(standardId);
       const activeExtGroups1 = EXTENSION_GROUPS;
 
       const resultMap: Record<string, string> = {
@@ -765,7 +749,7 @@ export function registerAssessmentHandlers(): void {
         worksheet.getRow(1).height = 28;
       }
 
-      const timestamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const timestamp = formatLocalDate().replace(/-/g, '');
       const defaultFileName = `${project.name || '测评项目'}_现场核查记录表_${timestamp}.xlsx`;
       const saveResult = await dialog.showSaveDialog({
         title: '导出评估结果', defaultPath: defaultFileName, filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],
@@ -814,47 +798,8 @@ export function registerAssessmentHandlers(): void {
         DOMAIN_SHEETS.map(d => [d.domain, d.sheetName])
       );
 
-      // 扩展 groups：同 exportExcel 动态生成；fallback 国标 7 组
-      let EXTENSION_GROUPS = [
-        { key: 'general', label: '安全通用要求' },
-        { key: 'cloud', label: '云计算安全扩展要求' },
-        { key: 'mobile', label: '移动互联安全扩展要求' },
-        { key: 'iot', label: '物联网安全扩展要求' },
-        { key: 'industrial', label: '工业控制系统安全扩展要求' },
-        { key: 'bigdata', label: '大数据安全扩展要求（国标附录）' },
-        { key: 'cii', label: '关键信息基础设施安全扩展要求' },
-      ];
-      try {
-        const [std] = await db
-          .select({ domainsMeta: schema.standards.domainsMeta })
-          .from(schema.standards)
-          .where(eq(schema.standards.id, standardId));
-        if (std?.domainsMeta) {
-          const arr = JSON.parse(std.domainsMeta);
-          if (Array.isArray(arr) && arr.length > 0) {
-            const seen = new Set<string>(['general']);
-            const groups: Array<{ key: string; label: string }> = [{ key: 'general', label: '安全通用要求' }];
-            for (const d of arr) {
-              const key = typeof d?.extensionType === 'string' && d.extensionType
-                ? d.extensionType
-                : (typeof d?.domainType === 'string' && d.domainType !== 'national' ? d.domainType : '');
-              const label = typeof d?.extensionLabel === 'string' && d.extensionLabel
-                ? d.extensionLabel
-                : (typeof d?.name === 'string' ? d.name : key);
-              if (!key || seen.has(key)) continue;
-              groups.push({ key, label });
-              seen.add(key);
-            }
-            if (groups.length > 1) EXTENSION_GROUPS = groups;
-          }
-        }
-      } catch (e) {
-        // 4.2：回退到默认扩展分组是合理降级，但完全无声会让"行标扩展域整组丢失"
-        // 变成无法察觉的故障 —— 用户只会看到测评项变少，不会知道是解析失败
-        log.warn('[assessment] standards.domainsMeta 解析失败，已回退到默认扩展分组:', e);
-      }
-      
-      // 使用标准全部扩展分组（含行业扩展），避免行标项目因 EXT_TYPE_MAP 无映射而漏掉 items
+      // 扩展分组与 exportExcel / importExcel 共用同一口径（含行标行业扩展）
+      const EXTENSION_GROUPS = await loadExtensionGroups(standardId);
       const activeExtGroups = EXTENSION_GROUPS;
       
       const resultMap: Record<string, string> = {
@@ -903,8 +848,8 @@ export function registerAssessmentHandlers(): void {
       
       // 生成单个sheet的辅助函数
       async function addSheet(sheetName: string, domainKey: string, recordMap: Map<string, any>) {
-        // 构建扩展类型过滤条件：使用标准 EXTENSION_GROUPS 中全部类型（含行业扩展如 power/finance），
-        // 避免因 EXT_TYPE_MAP 无行业映射导致 projectExtCodes 匹配不到而查不到 items
+        // 构建扩展类型过滤条件：与导入端共用 domainsMeta 动态分组的全部 key（含行标行业扩展），
+        // 不按项目中文扩展类型映射过滤，避免导出的行业扩展项在导回时查不到测评项
         const extOrConditions = [eq(schema.assessmentItems.extensionType, 'general')];
         for (const group of EXTENSION_GROUPS) {
           if (group.key !== 'general') {
@@ -1215,7 +1160,7 @@ export function registerAssessmentHandlers(): void {
       }
       
       // 生成文件名（包含具体层面或资产名称）
-      const timestamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const timestamp = formatLocalDate().replace(/-/g, '');
       let contentLabel = '现场核查记录表';
       
       // 混合选择必须最先判断：原先放在末尾，会被前面的 domainIds 分支先命中，
@@ -1329,6 +1274,11 @@ export function registerAssessmentHandlers(): void {
         importDomainSheets.map(d => [d.sheetName, d.domain])
       );
 
+      // 与两个导出通道共用同一套扩展分组（含行标行业扩展）：
+      // 既用于识别 Excel 里的扩展分组标记行，也用于查询测评项，保证「导得出就导得回」。
+      const activeExtGroups = await loadExtensionGroups(project.standardId || '');
+      const extGroupLabels = activeExtGroups.map(g => g.label);
+
       const resultMap: Record<string, string> = {
         '符合': 'compliant',
         '部分符合': 'partial',
@@ -1372,9 +1322,10 @@ export function registerAssessmentHandlers(): void {
           const colE = row[4] ? String(row[4]).trim() : '';
           const colF = row[5] ? String(row[5]).trim() : '';
 
-          // 跳过扩展分组行（如"安全通用要求"、"云计算安全扩展要求"等）
-          const extGroupLabels = ['安全通用要求', '云计算安全扩展要求', '移动互联安全扩展要求', '物联网安全扩展要求', '工业控制系统安全扩展要求', '大数据安全扩展要求', '关键信息基础设施安全扩展要求'];
-          if (colA && extGroupLabels.some(label => colA.includes(label))) {
+          // 跳过扩展分组行（国标 7 组 + 行标行业扩展，label 来自 standards.domainsMeta）。
+          // 序号列必为数字开头：先排除它，避免 domainsMeta 里出现过短域名时
+          // 「colA.includes(label)」把正常数据行误判成分组标记行。
+          if (colA && !/^\d/.test(colA) && extGroupLabels.some(label => label && colA.includes(label))) {
             lastControlPoint = '';
             continue;
           }
@@ -1413,34 +1364,9 @@ export function registerAssessmentHandlers(): void {
       // 改造：遍历标准域名表（含额外安全域），与导出保持一致，避免额外域被跳过
       const DOMAIN_SHEETS = importDomainSheets;
 
-      const EXTENSION_GROUPS = [
-        { key: 'general', label: '安全通用要求' },
-        { key: 'cloud', label: '云计算安全扩展要求' },
-        { key: 'mobile', label: '移动互联安全扩展要求' },
-        { key: 'iot', label: '物联网安全扩展要求' },
-        { key: 'industrial', label: '工业控制系统安全扩展要求' },
-        { key: 'bigdata', label: '大数据安全扩展要求（国标附录）' },
-        { key: 'cii', label: '关键信息基础设施安全扩展要求' },
-      ];
-
-      const EXT_TYPE_MAP: Record<string, string> = {
-        '安全通用要求': 'general', '云计算安全扩展要求': 'cloud',
-        '移动互联安全扩展要求': 'mobile', '物联网安全扩展要求': 'iot',
-        '工业控制系统安全扩展要求': 'industrial',
-        '大数据安全扩展要求': 'bigdata',
-        '大数据安全扩展要求（国标附录）': 'bigdata',
-        '关键信息基础设施安全扩展要求': 'cii',
-      };
-
-      const projectExtCodes: string[] = [];
-      if (project.extensionType) {
-        for (const t of project.extensionType.split(',').filter(Boolean)) {
-          const code = EXT_TYPE_MAP[t.trim()] || t.trim();
-          if (!projectExtCodes.includes(code)) projectExtCodes.push(code);
-        }
-      }
-      // 使用标准全部扩展分组（含行业扩展），避免行标项目因 EXT_TYPE_MAP 无映射而漏掉 items
-      const activeExtGroups = EXTENSION_GROUPS;
+      // 扩展分组已在解析 sheet 前按项目标准动态加载（activeExtGroups，含行标行业扩展）。
+      // 不再另按 project.extensionType 的中文名做一套过滤：项目扩展类型是「适用范围」筛选，
+      // 而导出端查的是「标准全部扩展分组」，两者混用会让导出的行业扩展项在导回时静默丢失。
 
       // 第三步：确定需要遍历的层面
       // sheet 选择机制下，从 excelDataMap 反推实际涉及的层面（勾选了哪些 sheet 就涉及哪些层面）
@@ -1473,8 +1399,14 @@ export function registerAssessmentHandlers(): void {
       const pendingUpdate: Array<{ id: string; data: any }> = [];
 
       for (const { domain: domainKey } of domainsToImport) {
+        // 与导出侧 addSheet 完全一致：按「标准全部扩展分组」查测评项，
+        // 含 domainsMeta 声明的行业扩展（如 industry），保证往返不丢项
         const extOrConditions = [eq(schema.assessmentItems.extensionType, 'general')];
-        for (const ext of projectExtCodes) extOrConditions.push(eq(schema.assessmentItems.extensionType, ext));
+        for (const group of activeExtGroups) {
+          if (group.key !== 'general') {
+            extOrConditions.push(eq(schema.assessmentItems.extensionType, group.key));
+          }
+        }
         const extOr = or(...extOrConditions);
 
         const items = await db.query.assessmentItems.findMany({

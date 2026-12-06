@@ -1422,10 +1422,16 @@ async function saveTopologyDescription() {
 }
 
 // 加载资产列表
+// 分类/项目快速切换会让多个 loadAssets 并发。旧请求返回时必须丢弃，否则会用过期
+// 分类的数据覆盖新分类列表，或用旧分类的 total 判断误建另一分类的默认资产。
+let assetLoadSeq = 0;
 async function loadAssets() {
   const projectId = route.params.id as string;
   if (!projectId) return;
   if (!window.api) return;
+  const loadSeq = ++assetLoadSeq;
+  const requestedCategory = currentCategory.value;
+  const isCurrent = () => loadSeq === assetLoadSeq;
   // 列表重建会 markClean：先落盘，避免搜索/导入/归档等入口直接调本函数时
   // 把防抖窗口内的编辑静默丢弃（与 systems.vue 同一保护）
   if (autoSave.hasUnsavedChanges.value) {
@@ -1435,20 +1441,22 @@ async function loadAssets() {
       ElMessage.error('有内容保存失败，已保留未保存改动，请重试后再刷新列表');
       return;
     }
+    if (!isCurrent()) return;
   }
-  
+
   // 列表即将被服务端数据整体替换，先清空勾选，避免选中态指向已失效的旧行对象导致误删
   clearSelection();
   loading.value = true;
   try {
     const res = await window.api.asset.list({
       projectId,
-      category: currentCategory.value,
+      category: requestedCategory,
       keyword: keyword.value || undefined,
       page: pagination.page,
       pageSize: pagination.pageSize,
     });
-    
+    if (!isCurrent()) return;
+
     if (res.success && res.data) {
       const data = res.data as AssetListResult;
       assetList.value = data.list.map(row => ({
@@ -1460,8 +1468,8 @@ async function loadAssets() {
       categories.value = data.categoryStats;
       // 列表整个重建了：行对象已换新，旧的脏标记不再有意义
       markClean();
-      
-      if (currentCategory.value === 'data_resource' && data.total === 0) {
+
+      if (requestedCategory === 'data_resource' && data.total === 0) {
         const defaults = [
           { name: '鉴别数据', deviceUsage: '保密性、完整性' },
           { name: '重要业务数据', deviceUsage: '保密性、完整性' },
@@ -1491,6 +1499,7 @@ async function loadAssets() {
           page: pagination.page,
           pageSize: pagination.pageSize,
         });
+        if (!isCurrent()) return;
         if (res2.success && res2.data) {
           const data2 = res2.data as AssetListResult;
           assetList.value = data2.list.map(row => ({
@@ -1501,8 +1510,8 @@ async function loadAssets() {
           pagination.total = data2.total;
         }
       }
-      
-      if (currentCategory.value === 'terminal' && data.total === 0) {
+
+      if (requestedCategory === 'terminal' && data.total === 0) {
         const defaults = [
           { name: '运维终端', os: 'Windows10 专业版', deviceUsage: '运维管理' },
           { name: '业务终端', os: 'Windows10 专业版', deviceUsage: '业务使用' },
@@ -1528,6 +1537,7 @@ async function loadAssets() {
           page: pagination.page,
           pageSize: pagination.pageSize,
         });
+        if (!isCurrent()) return;
         if (res3.success && res3.data) {
           const data3 = res3.data as AssetListResult;
           assetList.value = data3.list.map(row => ({
@@ -1540,7 +1550,8 @@ async function loadAssets() {
       }
     }
   } finally {
-    loading.value = false;
+    // 只有最后一次请求有权清 loading；旧请求提前 return 不能误清新请求的加载态
+    if (isCurrent()) loading.value = false;
   }
 }
 
@@ -1761,7 +1772,7 @@ async function handleImportIdentified() {
     let failCount = 0;
     for (const a of selected) {
       try {
-        await window.api.asset.create({
+        const created = await window.api.asset.create({
           projectId,
           category: a.category,
           name: a.name,
@@ -1777,6 +1788,10 @@ async function handleImportIdentified() {
           middleware: a.middleware || '',
           isAssessmentTarget: !isNonTargetCategory(a.category),
         });
+        // asset:create 经 wrap 包装：主进程失败时返回 success:false 而不抛异常。
+        // 此前只靠 catch 计数，落库失败会被算进「成功导入 N 个资产」，
+        // 列表刷新后用户才发现资产没进来，且无从得知哪些失败。
+        if (!created.success) failCount += 1;
       } catch {
         failCount += 1;
       }

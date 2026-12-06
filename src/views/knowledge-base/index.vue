@@ -162,7 +162,7 @@
       <!-- 核查命令库标签页 -->
       <div v-show="activeTab === 'commands'" class="kb-commands-area">
         <div class="kb-commands-filter">
-          <select v-model="commandFilterDeviceType" class="kb-select" @change="loadCommands">
+          <select v-model="commandFilterDeviceType" class="kb-select" @change="handleCommandFilterChange">
             <option value="">全部类型</option>
             <option value="交换机">交换机</option>
             <option value="防火墙">防火墙</option>
@@ -171,7 +171,7 @@
             <option value="数据库">数据库</option>
             <option value="中间件">中间件</option>
           </select>
-          <select v-model="commandFilterBrand" class="kb-select" @change="loadCommands">
+          <select v-model="commandFilterBrand" class="kb-select" @change="handleCommandFilterChange">
             <option value="">全部品牌</option>
             <option value="华为">华为</option>
             <option value="H3C">H3C</option>
@@ -185,7 +185,7 @@
             <option value="Apache">Apache</option>
             <option value="通用">通用</option>
           </select>
-          <select v-model="commandFilterOs" class="kb-select" @change="loadCommands">
+          <select v-model="commandFilterOs" class="kb-select" @change="handleCommandFilterChange">
             <option value="">全部OS</option>
             <option value="Linux">Linux</option>
             <option value="Windows">Windows</option>
@@ -199,7 +199,7 @@
             <option value="SQL Server">SQL Server</option>
             <option value="PostgreSQL">PostgreSQL</option>
           </select>
-          <select v-model="commandFilterCategory" class="kb-select" @change="loadCommands">
+          <select v-model="commandFilterCategory" class="kb-select" @change="handleCommandFilterChange">
             <option value="">全部类别</option>
             <option value="身份鉴别">身份鉴别</option>
             <option value="访问控制">访问控制</option>
@@ -210,7 +210,7 @@
             <option value="安全配置">安全配置</option>
           </select>
           <!-- Phase 4 · 任务 30：命令库行业维度（可选） -->
-          <select v-model="commandFilterIndustry" class="kb-select" @change="commandPagination.page = 1; loadCommands();">
+          <select v-model="commandFilterIndustry" class="kb-select" @change="handleCommandFilterChange">
             <option value="">全部行业（含通用）</option>
             <option v-for="p in INDUSTRY_PRESETS" :key="p" :value="p">{{ p }}</option>
             <template v-for="s in commandIndustryStats" :key="'stat-' + (s.industry || '-empty-')">
@@ -643,6 +643,9 @@ const commandList = ref<KnowledgeCommand[]>([]);
 const docViewerVisible = ref(false);
 const viewingDoc = ref<KnowledgeDocument | null>(null);
 const filePreviewRef = ref<InstanceType<typeof FilePreviewDialog>>();
+// 文档查看序号令牌：getDocument 是跨进程异步，快速切换文档时先发后回的响应
+// 会把 viewingDoc 覆盖成旧文档，连带文件预览也打开错文件；仅最新序号可写回。
+let docViewSeq = 0;
 const projectStore = useProjectStore();
 const appStore = useAppStore();
 
@@ -974,6 +977,18 @@ function commandChangePage(page: number) {
   loadCommands();
 }
 
+/**
+ * 切换命令库下拉筛选时必须先回到第 1 页。
+ * 本页用的是自定义分页（不会像 el-pagination 那样在 total 缩小时自动钳制页码），
+ * 若在末页切换 OS/品牌/类型等条件，仍以旧页码查询会返回空列表，
+ * 分页按钮还停留在超过总页数的页号上，看起来像"筛选后数据全没了"。
+ * 搜索与行业筛选均已按此口径处理，这里统一收口，避免再次漏改。
+ */
+function handleCommandFilterChange() {
+  commandPagination.page = 1;
+  loadCommands();
+}
+
 let searchTimer: any = null;
 function debounceSearch() {
   clearTimeout(searchTimer);
@@ -1178,10 +1193,16 @@ async function saveCommandChanges() {
   let created = 0;
   let updated = 0;
   try {
+    // 逐条保存时若某条失败（IPC 返回 success:false，如字段约束/磁盘错误），
+    // 不能把它从脏集合里清掉，否则用户编辑静默丢失且无法重试。
+    // 只清除真正落库成功的行；失败行保留脏标记与「保存修改」按钮，供再次点击重试。
+    let failed = 0;
+    const succeededIds: string[] = [];
     for (const cmd of commandList.value) {
-      if (!modifiedCommandIds.has(String(cmd.id))) continue;
-      
-      if (String(cmd.id).startsWith('temp-')) {
+      const key = String(cmd.id);
+      if (!modifiedCommandIds.has(key)) continue;
+
+      if (key.startsWith('temp-')) {
         const res = await window.api.knowledge.createCommand({
           name: cmd.name,
           target: cmd.target,
@@ -1196,7 +1217,14 @@ async function saveCommandChanges() {
           createdAt: cmd.createdAt,
           updatedAt: cmd.updatedAt,
         });
-        if (res.success) created++;
+        if (res.success) {
+          created++;
+          succeededIds.push(key);
+          // 就地换成后端真实 id：跳过刷新时避免该行仍是 temp- 假 id，
+          // 用户再次编辑会因 id 以 temp- 开头而重复 create。
+          const realId = (res.data as any)?.id;
+          if (realId != null) (cmd as any).id = realId;
+        } else failed++;
       } else {
         const res = await window.api.knowledge.updateCommand(cmd.id, {
           name: cmd.name,
@@ -1210,15 +1238,25 @@ async function saveCommandChanges() {
           subCategory: cmd.subCategory || '',
           industry: typeof (cmd as any).industry === 'string' ? (cmd as any).industry : '',
         });
-        if (res.success) updated++;
+        if (res.success) { updated++; succeededIds.push(key); } else failed++;
       }
     }
-    
-    modifiedCommandIds.clear();
-    commandVersion.value = 0;
-    ElMessage.success(`保存成功：新增 ${created} 条，更新 ${updated} 条`);
-    loadCommands();
-    loadCommandIndustries();
+
+    // 仅移除成功行；失败行的脏标记保留，刷新后 loadCommands 会重建列表，
+    // 但 modifiedCommandIds 里的失败 temp 行仍留着，用户可重试或新建。
+    for (const key of succeededIds) modifiedCommandIds.delete(key);
+
+    if (failed > 0) {
+      ElMessage.warning(`保存完成：新增 ${created} 条，更新 ${updated} 条，${failed} 条失败（已保留修改，可点「保存修改」重试）`);
+      // 仍有失败行，commandVersion 不归零，保留「保存修改」按钮。
+      // 注意 loadCommands() 重建列表会丢弃失败行的编辑态（新对象覆盖 cmd.name 等），
+      // 因此失败时跳过刷新，避免把用户未落库的输入冲掉。
+    } else {
+      commandVersion.value = 0;
+      ElMessage.success(`保存成功：新增 ${created} 条，更新 ${updated} 条`);
+      loadCommands();
+      loadCommandIndustries();
+    }
   } catch (error) {
     ElMessage.error('保存失败：' + (error instanceof Error ? error.message : '未知错误'));
   } finally {
@@ -1228,22 +1266,26 @@ async function saveCommandChanges() {
 
 async function viewDocument(doc: KnowledgeDocument) {
   if (!window.api) return;
+  const seq = ++docViewSeq;
   docLoading.value = true;
   docViewerVisible.value = true;
   viewingDoc.value = doc;
   try {
     const res = await window.api.knowledge.getDocument(doc.id);
+    // 竞态守卫：加载期间用户可能已切到别的文档，旧响应不能覆盖当前查看内容
+    if (seq !== docViewSeq) return;
     if (res.success && res.data) {
       viewingDoc.value = res.data;
       // 如果有文件路径，打开文件预览
       if (res.data.filePath) {
         // 等待弹窗渲染完成后再打开预览，避免使用 setTimeout hack 导致的组件卸载后回调
         await nextTick();
-        filePreviewRef.value?.open(res.data!);
+        // nextTick 期间仍可能再次切换，二次校验防止打开错文件
+        if (seq === docViewSeq) filePreviewRef.value?.open(res.data!);
       }
     }
   } finally {
-    docLoading.value = false;
+    if (seq === docViewSeq) docLoading.value = false;
   }
 }
 
@@ -1281,7 +1323,14 @@ async function deleteCommand(cmd: KnowledgeCommand) {
     const res = await window.api.knowledge.deleteCommand(cmd.id);
     if (res.success) {
       ElMessage.success('删除成功');
-      commandList.value = commandList.value.filter(c => c.id !== cmd.id);
+      // 必须重新加载：本地 filter 只改列表、不改 commandPagination.total，
+      // 分页器会继续显示旧总数；删掉末页最后一条时当前页还会变成空白且不回退。
+      // 若当前页已被删空且不是第一页，先回退一页再加载。
+      const remainingOnPage = commandList.value.filter(c => c.id !== cmd.id).length;
+      if (remainingOnPage === 0 && commandPagination.page > 1) {
+        commandPagination.page -= 1;
+      }
+      await loadCommands();
     } else {
       ElMessage.error('删除失败');
     }
@@ -1513,6 +1562,13 @@ async function deleteDocument(doc: KnowledgeDocument) {
     const res = await window.api.knowledge.deleteDocument(doc.id);
     if (res.success) {
       ElMessage.success('删除成功');
+      // 与 deleteCommand 同口径：本页是自定义分页，不会在 total 缩小时自动钳制页码。
+      // 删掉末页最后一条后若不回退，仍以旧页码查询会得到空列表，
+      // 分页按钮还停在超过总页数的页号上。
+      const remainingOnPage = documentList.value.filter(d => d.id !== doc.id).length;
+      if (remainingOnPage === 0 && pagination.page > 1) {
+        pagination.page -= 1;
+      }
       loadCategories();
       loadDocuments();
     }

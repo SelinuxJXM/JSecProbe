@@ -194,14 +194,17 @@ export function parseMajorRiskDraft(content: string, allowedCodes?: string[]): M
   let obj: Record<string, any> = {};
   const cleaned = raw.replace(/^```(?:json|text)?\s*/i, '').replace(/\s*```$/, '').trim();
   let parseFailed = false;
-  if (cleaned.startsWith('{')) {
-    try {
-      obj = extractJsonObj(cleaned, '重大风险隐患分析');
-    } catch {
-      // 解析失败不能伪装成一次合法的"待判定"：留痕供调用方提示重试
-      parseFailed = true;
-      obj = {};
-    }
+  // 与第一阶段 parseMajorRiskMatchResult 对齐：无条件走 extractJsonObj。
+  // 该解析器内部用 indexOf('{') 定位起点，本就能跳过模型常见的「根据分析如下：」前言；
+  // 此前额外的 startsWith('{') 门槛会把这类合法 JSON 静默降级成空 pending，
+  // 且 parseFailed=false，连重试日志都不打，用户无法区分「真待复核」与「解析失败」。
+  // 同理，完全不含 JSON 对象的纯文本也必须标记失败，不能伪装成一次合法判定。
+  try {
+    obj = extractJsonObj(cleaned, '重大风险隐患分析');
+  } catch {
+    // 解析失败不能伪装成一次合法的"待判定"：留痕供调用方提示重试
+    parseFailed = true;
+    obj = {};
   }
   const pick = (v: unknown, max = 3000): string => (typeof v === 'string' ? v : '').trim().slice(0, max);
   const verdictRaw = pick(obj.verdict, 32).toLowerCase();

@@ -536,23 +536,8 @@ export function registerKnowledgeHandlers(): void {
       }
     }));
 
-  // 上传文件到知识库
-  ipcMain.handle('knowledge:uploadFile', wrap(async (_event, fileInfo: { name: string; data: number[] }) => {
-      const basePath = await getAppDataPath();
-      const uploadDir = path.join(basePath, 'knowledge', 'uploads');
-      if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-      }
-
-      // 使用 path.basename 剥离文件名中的路径分隔符，防止前端传入含 '../' 的文件名导致写入 uploadDir 之外的任意位置
-      const fileName = `${Date.now()}_${path.basename(fileInfo.name)}`;
-      const filePath = path.join(uploadDir, fileName);
-      const buffer = Buffer.from(fileInfo.data);
-      fs.writeFileSync(filePath, buffer);
-
-      const relativePath = await toRelativePath(filePath);
-      return { filePath: relativePath, fileName };
-    }));
+  // 旧 knowledge:uploadFile 通道未在 preload 暴露、无任何调用方；
+  // 实际上传走 knowledge:uploadDocument（复制到受管目录并落库），避免留下裸写文件入口。
 
   // 上传文档（将文件复制到上传目录并创建数据库记录）
   ipcMain.handle('knowledge:uploadDocument', wrap(async (_event, data: {
@@ -608,20 +593,8 @@ export function registerKnowledgeHandlers(): void {
       return id;
     }));
 
-  // 读取文件内容
-  ipcMain.handle('knowledge:readFile', wrap(async (_event, filePath: string) => {
-      const resolvedPath = await validateDataPath(filePath);
-      const content = fs.readFileSync(resolvedPath, 'utf-8');
-      return { content, fileName: path.basename(resolvedPath) };
-    }, { moduleName: 'knowledge', requireSession: true }));
-
-    // 删除上传的文件
-    ipcMain.handle('knowledge:deleteFile', wrap(async (_event, filePath: string) => {
-        const resolvedPath = await validateDataPath(filePath);
-        if (fs.existsSync(resolvedPath)) {
-          fs.unlinkSync(resolvedPath);
-        }
-      }, { moduleName: 'knowledge', requireSession: true }));
+  // 旧 knowledge:readFile / deleteFile 未在 preload 暴露、无调用方；
+  // 文档读取走 knowledge:getDocument / readWordFile / readExcelFile，删除走 knowledge:deleteDocument。
 
   // 获取知识库统计
   ipcMain.handle('knowledge:getStats', wrap(async () => {

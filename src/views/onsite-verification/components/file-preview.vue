@@ -76,7 +76,12 @@ function getFileType(filePath: string): string {
 }
 
 // 打开文件预览
+// 序号令牌：readText/readWord/extractText/getBase64 均为异步 IPC，快速切换预览文件时
+// 旧文件的响应可能晚于新文件返回而覆盖界面。每次打开自增，仅最新一次允许写回状态。
+let previewOpenSeq = 0;
+
 async function openFilePreview(fileInfo: FileInfo) {
+  const seq = ++previewOpenSeq;
   // 重置状态
   fileSrc.value = '';
   error.value = '';
@@ -87,15 +92,17 @@ async function openFilePreview(fileInfo: FileInfo) {
   if (fileInfo.fileType === 'text') {
     try {
       const res = await window.api.screenshot.readText({ filePath: fileInfo.path });
+      if (seq !== previewOpenSeq) return;
       if (res.success && res.data) {
         textContent.value = res.data.content;
       } else {
         error.value = '无法读取文本文件';
       }
     } catch {
+      if (seq !== previewOpenSeq) return;
       error.value = '无法读取文本文件';
     } finally {
-      loading.value = false;
+      if (seq === previewOpenSeq) loading.value = false;
     }
     return;
   }
@@ -103,15 +110,17 @@ async function openFilePreview(fileInfo: FileInfo) {
   if (fileInfo.fileType === 'word') {
     try {
       const res = await window.api.screenshot.readWord({ filePath: fileInfo.path });
+      if (seq !== previewOpenSeq) return;
       if (res.success && res.data) {
         textContent.value = res.data.content;
       } else {
         error.value = res.error?.message || '无法读取Word文档';
       }
     } catch (err: any) {
+      if (seq !== previewOpenSeq) return;
       error.value = err.message || '无法读取Word文档';
     } finally {
-      loading.value = false;
+      if (seq === previewOpenSeq) loading.value = false;
     }
     // 内嵌图片单独取：与文字预览解耦，图片抽取失败也不影响正文展示。
     // 复用 document:extractText 的抽取结果（落盘到受管目录），再走截图 base64 链路显示。
@@ -119,6 +128,7 @@ async function openFilePreview(fileInfo: FileInfo) {
       const requestedPath = fileInfo.path;
       try {
         const docRes = await window.api.document.extractText({ filePaths: [requestedPath] });
+        if (seq !== previewOpenSeq) return;
         const paths = docRes.success && docRes.data ? (docRes.data[0]?.images || []) : [];
         const srcs: string[] = [];
         for (const imgPath of paths) {
@@ -130,7 +140,7 @@ async function openFilePreview(fileInfo: FileInfo) {
           } catch { /* 单张失败不影响其余 */ }
         }
         // 竞态守卫：加载期间用户可能已切换到别的文件，旧结果不能覆盖新预览
-        if (props.file?.path === requestedPath) embeddedImages.value = srcs;
+        if (seq === previewOpenSeq && props.file?.path === requestedPath) embeddedImages.value = srcs;
       } catch { /* 抽取失败静默降级：正文仍可预览 */ }
     }
     return;
@@ -138,6 +148,7 @@ async function openFilePreview(fileInfo: FileInfo) {
 
   try {
     const res = await window.api.screenshot.getBase64({ filePath: fileInfo.path });
+    if (seq !== previewOpenSeq) return;
     if (res.success && res.data?.base64) {
       const mimeType = res.data.mimeType || (fileInfo.fileType === 'pdf' ? 'application/pdf' : 'image/png');
       fileSrc.value = `data:${mimeType};base64,${res.data.base64}`;
@@ -145,9 +156,10 @@ async function openFilePreview(fileInfo: FileInfo) {
       error.value = '无法加载文件';
     }
   } catch (err: any) {
+    if (seq !== previewOpenSeq) return;
     error.value = '文件加载失败：' + (err.message || '未知错误');
   } finally {
-    loading.value = false;
+    if (seq === previewOpenSeq) loading.value = false;
   }
 }
 

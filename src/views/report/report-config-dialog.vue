@@ -171,6 +171,7 @@
 import { ref, reactive } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Document, Files, Tickets, MagicStick, FolderOpened } from '@element-plus/icons-vue';
+import { formatLocalDate } from '../../../shared/date-utils';
 
 const visible = ref(false);
 const generating = ref(false);
@@ -211,7 +212,7 @@ function open(id: string, name: string, reportScope: 'project' | 'group' = 'proj
 
 async function handleSelectSavePath() {
   const label = scope.value === 'group' ? '测评合册报告' : '测评报告';
-  const defaultFileName = `${label}_${projectName.value || '项目'}_${new Date().toISOString().slice(0, 10)}${config.format === 'docx' ? '.docx' : '.pdf'}`;
+  const defaultFileName = `${label}_${projectName.value || '项目'}_${formatLocalDate()}${config.format === 'docx' ? '.docx' : '.pdf'}`;
 
   const res = await window.api.dialog.showSaveDialog({
     defaultPath: defaultFileName,

@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types';
 import { wrap } from '../utils/ipc-wrapper';
 import { getRowMaxHeight, styleCell } from '../utils/excel-helper';
+import { formatLocalDate } from '../../shared/date-utils';
 
 /**
  * 风险分析后端（问题清单式）。
@@ -236,7 +237,7 @@ export function registerRiskAnalysisHandlers(): void {
     });
 
     const result = await dialog.showSaveDialog({
-      defaultPath: `${projectName}_风险分析_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`,
+      defaultPath: `${projectName}_风险分析_${formatLocalDate().replace(/-/g, '')}.xlsx`,
       filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],
     });
     if (result.canceled || !result.filePath) throw new Error('用户取消');

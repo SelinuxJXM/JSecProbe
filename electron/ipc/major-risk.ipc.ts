@@ -15,7 +15,10 @@ import type {
 } from '../../shared/types';
 import { wrap } from '../utils/ipc-wrapper';
 import { getRowMaxHeight, styleCell } from '../utils/excel-helper';
+import { buildAssetSheetGroups } from '../utils/excel-sheet-groups';
 import { matchCatalogCandidates, searchAssessmentRecords } from '../services/major-risk.service';
+import { FALLBACK_DOMAIN_LABELS, getSecurityDomainName, type DomainMeta } from '../../shared/domain-labels';
+import { formatLocalDate } from '../../shared/date-utils';
 
 /**
  * 重大风险隐患识别与分析后端。
@@ -57,7 +60,7 @@ function toCatalogItem(row: any): MajorRiskCatalogItem {
 }
 
 /** 把 issues 行 + 分析行 + 资产名映射成前端视图行 */
-function toRow(issue: any, analysis: any | undefined, assetName?: string): MajorRiskRow {
+function toRow(issue: any, analysis: any | undefined, assetId?: string | null, assetName?: string): MajorRiskRow {
   return {
     issueId: issue.id,
     projectId: issue.projectId,
@@ -66,6 +69,7 @@ function toRow(issue: any, analysis: any | undefined, assetName?: string): Major
     securityDomain: issue.securityDomain || '',
     controlPoint: issue.controlPoint || '',
     controlName: issue.controlName || '',
+    assetId: assetId || undefined,
     assetName: assetName || '',
     riskLevel: (['high', 'medium', 'low'].includes(issue.riskLevel) ? issue.riskLevel : 'medium') as MajorRiskRow['riskLevel'],
     status: issue.status || 'pending',
@@ -104,7 +108,12 @@ async function loadRows(projectId: string): Promise<{ list: MajorRiskRow[]; cata
 
   const catalogRows = await db.select().from(schema.majorRiskCatalog)
     .where(eq(schema.majorRiskCatalog.enabled, 1));
-  const list = issues.map((i: any) => toRow(i, analysisByIssue.get(i.id), i.assetId ? assetMap[i.assetId] : undefined));
+  const list = issues.map((i: any) => toRow(
+    i,
+    analysisByIssue.get(i.id),
+    i.assetId || undefined,
+    i.assetId ? assetMap[i.assetId] : undefined,
+  ));
   // 待判定排前；已分析按分析时间倒序
   list.sort((a, b) => {
     const aDone = a.verdict !== 'pending' ? 1 : 0;
@@ -303,7 +312,7 @@ export function registerMajorRiskHandlers(): void {
     const [asset] = issue.assetId
       ? await db.select().from(schema.assets).where(eq(schema.assets.id, issue.assetId)).limit(1)
       : [];
-    return toRow(issue, saved, asset?.name);
+    return toRow(issue, saved, issue.assetId || undefined, asset?.name);
   }, { moduleName: 'majorRisk' }));
 
   ipcMain.handle('majorRisk:clear', wrap(async (_event, payload: { issueId: string; projectId: string }) => {
@@ -421,15 +430,43 @@ export function registerMajorRiskHandlers(): void {
     if (!projectId) throw new Error('缺少项目ID');
     const project = await db.query.projects.findFirst({ where: eq(schema.projects.id, projectId) });
     const projectName = project?.name || '未知项目';
+    // 安全域名称：优先取项目标准库的 domainsMeta 覆盖，未自定义时回落国标十域兜底映射，
+    // 与问题页/风险分析页 domainMetaMap 的展示口径一致，避免导出显示英文 ID。
+    const domainOverrides: Record<string, DomainMeta> = {};
+    const domainOrder: string[] = [];
+    if (project?.standardId) {
+      const std = await db.query.standards.findFirst({ where: eq(schema.standards.id, project.standardId) });
+      if (std?.domainsMeta) {
+        try {
+          const parsed = JSON.parse(std.domainsMeta);
+          if (Array.isArray(parsed)) {
+            for (const d of parsed) {
+              if (d?.id) domainOrder.push(d.id);
+              if (d?.id && d?.name) domainOverrides[d.id] = d;
+            }
+          }
+        } catch { /* domainsMeta 损坏时忽略，走兜底映射 */ }
+      }
+    }
+    if (domainOrder.length === 0) domainOrder.push(...Object.keys(FALLBACK_DOMAIN_LABELS));
     const { list } = await loadRows(projectId);
     // 与页面口径一致：只导出第一阶段命中的问题；历史数据（尚未跑识别但已判定）保留导出
     const exportRows = list.filter(r => r.matchStatus === 'matched' || (!r.matchStatus && r.verdict !== 'pending'));
 
+    // 与整改建议/评估记录导出同口径：按「安全域_资产」分 sheet；无测评对象的历史问题单独成表
+    const groups = buildAssetSheetGroups(exportRows, {
+      domainOrder,
+      domainName: domain => getSecurityDomainName(domain, domainOverrides),
+    });
+    // 空数据时保留原单表表头，避免导出零 sheet 工作簿（ExcelJS 会直接报错）
+    const sheetTargets: Array<{ sheetName: string; rows: typeof exportRows }> = groups.length > 0
+      ? groups.map(g => ({ sheetName: g.sheetName, rows: g.rows }))
+      : [{ sheetName: '重大风险隐患识别与分析', rows: [] }];
+
     const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet('重大风险隐患识别与分析');
     const columns = [
       { header: '序号', key: 'index', width: 7 },
-      { header: '问题描述', key: 'issueTitle', width: 32 },
+      { header: '问题描述', key: 'issueDescription', width: 32 },
       { header: '安全域', key: 'securityDomain', width: 16 },
       { header: '测评对象', key: 'assetName', width: 18 },
       { header: '控制点', key: 'controlPoint', width: 16 },
@@ -443,43 +480,53 @@ export function registerMajorRiskHandlers(): void {
       { header: '综合结论', key: 'conclusion', width: 50 },
       { header: '复核人', key: 'analyst', width: 14 },
     ];
-    worksheet.columns = columns as ExcelJS.Column[];
-    const headerRow = worksheet.getRow(1);
-    headerRow.eachCell(cell => {
-      styleCell(cell, { bold: true, fontSize: 12, fontColor: 'FFFFFFFF', bgColor: 'FF409EFF', alignH: 'center', alignV: 'middle', border: 'medium' });
-    });
-    headerRow.height = 30;
-
-    exportRows.forEach((r, index) => {
-      const row = worksheet.addRow({
-        index: index + 1,
-        issueTitle: r.issueTitle,
-        securityDomain: r.securityDomain,
-        assetName: r.assetName || '-',
-        controlPoint: r.controlPoint,
-        riskLevel: `${LEVEL_LABEL[r.riskLevel] || '中'}风险`,
-        catalogTitle: r.catalogTitle || '',
-        matchReason: r.matchReason || '',
-        relevance: r.relevance || '',
-        severity: r.severity || '',
-        frequency: r.frequency || '',
-        verdict: VERDICT_LABEL[r.verdict],
-        conclusion: r.conclusion || '',
-        analyst: r.analyst || '',
+    for (const target of sheetTargets) {
+      const worksheet = workbook.addWorksheet(target.sheetName);
+      worksheet.columns = columns as ExcelJS.Column[];
+      const headerRow = worksheet.getRow(1);
+      headerRow.eachCell(cell => {
+        styleCell(cell, { bold: true, fontSize: 12, fontColor: 'FFFFFFFF', bgColor: 'FF409EFF', alignH: 'center', alignV: 'middle', border: 'medium' });
       });
-      row.height = getRowMaxHeight(row, columns.map((_, i) => i + 1), worksheet);
-      row.eachCell((cell, colNumber) => {
-        styleCell(cell, {
-          bgColor: index % 2 === 1 ? 'FFF7F9FC' : undefined,
-          alignH: [1, 6, 12].includes(colNumber) ? 'center' : 'left',
-          alignV: 'middle',
-          border: 'thin',
+      headerRow.height = 30;
+
+      target.rows.forEach((r, index) => {
+        const row = worksheet.addRow({
+          index: index + 1,
+          // 列 key 为 issueDescription：显示问题描述正文（页面第 98 行同口径）；
+          // 历史数据描述为空时回落标题，避免出现整列空白。
+          issueDescription: r.issueDescription || r.issueTitle || '-',
+          securityDomain: getSecurityDomainName(r.securityDomain, domainOverrides),
+          assetName: r.assetName || '-',
+          controlPoint: r.controlPoint,
+          riskLevel: `${LEVEL_LABEL[r.riskLevel] || '中'}风险`,
+          catalogTitle: r.catalogTitle || '',
+          matchReason: r.matchReason || '',
+          relevance: r.relevance || '',
+          severity: r.severity || '',
+          frequency: r.frequency || '',
+          verdict: VERDICT_LABEL[r.verdict] || r.verdict || '-',
+          conclusion: r.conclusion || '',
+          analyst: r.analyst || '',
+        });
+        row.height = getRowMaxHeight(row, columns.map((_, i) => i + 1), worksheet);
+        row.eachCell((cell, colNumber) => {
+          // 第 6 列「初判等级」按页面 el-tag 配色标注文字颜色：高=红、中=黄、低=灰。
+          const riskFontColor = colNumber === 6
+            ? r.riskLevel === 'high' ? 'FFFF3B30' : r.riskLevel === 'medium' ? 'FFFFC107' : 'FF909399'
+            : undefined;
+          styleCell(cell, {
+            bgColor: index % 2 === 1 ? 'FFF7F9FC' : undefined,
+            alignH: [1, 6, 12].includes(colNumber) ? 'center' : 'left',
+            alignV: 'middle',
+            border: 'thin',
+            fontColor: riskFontColor,
+          });
         });
       });
-    });
+    }
 
     const result = await dialog.showSaveDialog({
-      defaultPath: `${projectName}_重大风险隐患识别与分析_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`,
+      defaultPath: `${projectName}_重大风险隐患识别与分析_${formatLocalDate().replace(/-/g, '')}.xlsx`,
       filters: [{ name: 'Excel文件', extensions: ['xlsx'] }],
     });
     if (result.canceled || !result.filePath) throw new Error('用户取消');

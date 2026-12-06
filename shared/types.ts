@@ -450,6 +450,8 @@ export interface MajorRiskRow {
   securityDomain: string;
   controlPoint: string;
   controlName: string;
+  /** 测评对象 id：导出按资产分 sheet 时优先用它分组，避免同名资产串表 */
+  assetId?: string;
   assetName?: string;
   riskLevel: RiskLevel3;
   status: string;
