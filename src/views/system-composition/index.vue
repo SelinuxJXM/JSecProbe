@@ -408,6 +408,7 @@
           <div class="topology-panel">
             <div class="topology-panel-title">
               拓扑图描述<span v-if="topologyDomains.length > 0" class="topology-domain-count">（{{ topologyDomains.length }} 个安全域）</span>
+              <span v-if="topologyModel" class="ai-used-model-inline">实际使用：{{ topologyModel }}</span>
               <button v-if="topologyDocText" class="toolbar-btn" :disabled="topologySaving" @click="saveTopologyDescription">
                 {{ topologySaving ? '保存中…' : '保存描述' }}
               </button>
@@ -592,8 +593,15 @@
               </span>
             </span>
             <span class="ai-identify-meta-item">
-              <span class="ai-identify-meta-label">已识别</span>
-              <span class="ai-identify-meta-value">{{ aiIdentifyProgress.identifiedCount }} 个资产</span>
+              <span class="ai-identify-meta-label">已解析</span>
+              <span class="ai-identify-meta-value" :class="{ 'is-waiting': aiIdentifyProgress.awaitingAi }">
+                <template v-if="aiIdentifyProgress.awaitingAi">AI 生成中 · 已等待 {{ aiIdentifyWaitText }}</template>
+                <template v-else>{{ aiIdentifyProgress.identifiedCount }} 个资产</template>
+              </span>
+            </span>
+            <span class="ai-identify-meta-item">
+              <span class="ai-identify-meta-label">模型</span>
+              <span class="ai-identify-meta-value" :class="{ 'is-waiting': !aiIdentifyModel }">{{ aiIdentifyModel || '待定' }}</span>
             </span>
           </div>
           <!-- 逐批清单：done=已完成 / processing=进行中 / pending=待处理；单批也展示，便于确认进度 -->
@@ -635,6 +643,7 @@
       <div v-else class="ai-id-results">
         <div class="ai-id-header">
           <span class="ai-id-count">共识别 {{ aiIdentifyResults.length }} 个资产，请勾选需要导入的资产（可在导入前修改分类与名称）</span>
+          <span class="ai-used-model-inline">实际使用：{{ aiIdentifyModel || '-' }}</span>
           <el-button text type="primary" @click="aiIdentifyResults = []">重新识别</el-button>
         </div>
         <div class="ai-id-list">
@@ -707,7 +716,11 @@
     </el-dialog>
 
     <!-- AI 缺失资产提醒对话框 -->
-    <el-dialog v-model="aiMissingVisible" title="AI 缺失资产提醒" width="640px" :close-on-click-modal="false" append-to-body>
+    <el-dialog v-model="aiMissingVisible" width="640px" :close-on-click-modal="false" append-to-body>
+      <template #header>
+        <span>AI 缺失资产提醒</span>
+        <span class="ai-used-model-inline">实际使用：{{ aiMissingModel || '模型待定' }}</span>
+      </template>
       <div v-loading="aiMissingLoading" class="ai-missing-body" element-loading-text="AI 分析中…">
         <template v-if="!aiMissingLoading">
           <div v-if="aiMissingResults.length === 0" class="ai-missing-empty">AI 认为当前资产构成已较完整，未发现明显缺失的资产类别。</div>
@@ -751,6 +764,8 @@ import { useAssetAutoSave } from './composables/useAssetAutoSave';
 import { normalizeIdentifiedAsset } from './utils/asset-field-normalize';
 import PageHint from '@/components/PageHint/index.vue';
 import { useProjectNav } from '@/composables/useProjectNav';
+import { extractUsedModel } from '@/utils/ai-used-model';
+import { getSelectedModelName } from '@/utils/ai-selected-model';
 
 const route = useRoute();
 const router = useRouter();
@@ -919,6 +934,28 @@ const aiIdentifyProgress = ref({
   batchLabels: [] as string[],
   batchAssetCounts: [] as number[],
   identifiedCount: 0,
+  /** 当前批已提交 AI、正在等待生成；此时 identifiedCount 只是已完成批次的累计值，不代表本批产出 */
+  awaitingAi: false,
+});
+/** AI 等待计时（非流式输出在返回前无法得知资产数，明确显示"已等待 N 秒"避免"0 个"误导） */
+const aiIdentifyWaitSeconds = ref(0);
+let aiIdentifyWaitTimer: ReturnType<typeof setInterval> | null = null;
+function stopAiIdentifyWaitTimer() {
+  if (aiIdentifyWaitTimer) {
+    clearInterval(aiIdentifyWaitTimer);
+    aiIdentifyWaitTimer = null;
+  }
+}
+function startAiIdentifyWaitTimer() {
+  stopAiIdentifyWaitTimer();
+  aiIdentifyWaitSeconds.value = 0;
+  aiIdentifyWaitTimer = setInterval(() => {
+    aiIdentifyWaitSeconds.value += 1;
+  }, 1000);
+}
+const aiIdentifyWaitText = computed(() => {
+  const s = aiIdentifyWaitSeconds.value;
+  return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 });
 /** 资产识别阶段步骤条（与后端 sendProgress 的 stage 一一对应） */
 const ASSET_IDENTIFY_STAGES = [
@@ -933,6 +970,10 @@ const assetIdentifyStageIndex = ref(0);
 let unsubscribeAssetIdentifyProgress: (() => void) | null = null;
 const aiIdentifyDescription = ref('');
 const aiIdentifyResults = ref<any[]>([]);
+/** 各 AI 功能实际命中的模型名（故障转移后真正返回结果的那个），等待期为待定 */
+const aiIdentifyModel = ref('');
+const aiMissingModel = ref('');
+const topologyModel = ref('');
 const aiImportLoading = ref(false);
 // AI 资产识别附件
 interface AiIdentifyAttachment {
@@ -1425,6 +1466,7 @@ async function downloadTopology(att: TopologyAttachment) {
 async function analyzeTopology() {
   if (topologyAttachments.value.length === 0) { ElMessage.warning('请先上传拓扑图'); return; }
   topologyAnalyzing.value = true;
+  topologyModel.value = await getSelectedModelName();
   topologyProgress.value = { visible: true, message: '正在准备识别...', percent: 5, stage: 'init' };
   if (unsubTopologyProgress) unsubTopologyProgress();
   unsubTopologyProgress = window.api.ai.onTopologyProgress((data) => {
@@ -1438,6 +1480,7 @@ async function analyzeTopology() {
       imagePaths: topologyAttachments.value.map(a => a.path),
     });
     if (res.success && res.data) {
+      topologyModel.value = extractUsedModel(res.data);
       // 用总述 + 各域序列化为整段文本，填入可编辑文本框（往返无损）
       topologyDocText.value = serializeTopologyDoc({
         overview: res.data.overview || '',
@@ -1742,8 +1785,12 @@ async function handleAiIdentify() {
   aiIdentifyProgress.value = {
     visible: true, percent: 2, message: '正在准备识别...', stage: 'init',
     currentBatch: 0, totalBatches: 0, batchLabels: [], batchAssetCounts: [], identifiedCount: 0,
+    awaitingAi: false,
   };
+  stopAiIdentifyWaitTimer();
+  aiIdentifyWaitSeconds.value = 0;
   assetIdentifyStageIndex.value = 0;
+  aiIdentifyModel.value = await getSelectedModelName();
   // 订阅识别进度；finally 中退订，避免重复识别叠加监听器
   if (unsubscribeAssetIdentifyProgress) unsubscribeAssetIdentifyProgress();
   unsubscribeAssetIdentifyProgress = window.api.ai.onAssetIdentifyProgress((data) => {
@@ -1757,7 +1804,14 @@ async function handleAiIdentify() {
       batchLabels: data.batchLabels || aiIdentifyProgress.value.batchLabels,
       batchAssetCounts: data.batchAssetCounts || aiIdentifyProgress.value.batchAssetCounts,
       identifiedCount: typeof data.identifiedCount === 'number' ? data.identifiedCount : aiIdentifyProgress.value.identifiedCount,
+      awaitingAi: typeof data.awaitingAi === 'boolean' ? data.awaitingAi : false,
     };
+    // 等待 AI 期间启动本地计时；本批解析完成/识别结束后收到 awaitingAi=false 即停
+    if (data.awaitingAi === true) {
+      if (!aiIdentifyWaitTimer) startAiIdentifyWaitTimer();
+    } else {
+      stopAiIdentifyWaitTimer();
+    }
     // 多批阶段会重复出现，取已到达的最大索引，步骤条只前进
     const reached = ASSET_IDENTIFY_STAGES.findIndex(s => s.key === data.stage);
     if (reached > assetIdentifyStageIndex.value) assetIdentifyStageIndex.value = reached;
@@ -1780,6 +1834,7 @@ async function handleAiIdentify() {
       ocrPreprocess,
     });
     if (res.success && res.data) {
+      aiIdentifyModel.value = extractUsedModel(res.data);
       const warnings = (res.data as { warnings?: string[] }).warnings;
       if (warnings && warnings.length > 0) {
         ElMessage.warning(`部分附件未读出内容：${warnings.join('；')}`);
@@ -1799,6 +1854,7 @@ async function handleAiIdentify() {
     }
   } finally {
     aiIdentifyLoading.value = false;
+    stopAiIdentifyWaitTimer();
     if (unsubscribeAssetIdentifyProgress) {
       unsubscribeAssetIdentifyProgress();
       unsubscribeAssetIdentifyProgress = null;
@@ -1867,9 +1923,11 @@ async function openAiMissing() {
 
 async function handleAiMissing() {
   aiMissingLoading.value = true;
+  aiMissingModel.value = await getSelectedModelName();
   try {
     const res = await window.api.ai.checkMissingAssets({ projectId: route.params.id as string });
     if (res.success && res.data) {
+      aiMissingModel.value = extractUsedModel(res.data);
       aiMissingResults.value = (res.data.missing || []).map(m => ({
         ...m,
         categoryName: CATEGORY_NAMES[m.category] || m.category,
@@ -2233,6 +2291,8 @@ onUnmounted(() => {
     unsubTopologyProgress();
     unsubTopologyProgress = null;
   }
+  // 资产识别等待计时器：识别中途离开页面时清理，避免卸载后仍每秒改写响应式状态
+  stopAiIdentifyWaitTimer();
 });
 </script>
 
@@ -3302,6 +3362,7 @@ onUnmounted(() => {
     .ai-identify-meta-item { display: inline-flex; align-items: center; gap: 6px; }
     .ai-identify-meta-label { font-size: 11px; color: var(--color-text-secondary, #9CA3AF); }
     .ai-identify-meta-value { font-size: 12px; font-weight: 700; color: var(--color-primary, #1B5FD9); }
+    .ai-identify-meta-value.is-waiting { color: var(--color-text-secondary, #9CA3AF); font-weight: 500; }
   }
   // 逐批清单
   .ai-identify-batch-list {

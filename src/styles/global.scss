@@ -791,3 +791,7 @@ html.dark {
     background-color: transparent;
   }
 }
+
+/* AI 弹窗：本次实际命中的模型名（故障转移后真正返回结果的那个） */
+.ai-used-model { font-size: 12px; color: var(--color-text-secondary, #9CA3AF); margin-top: 6px; }
+.ai-used-model-inline { font-size: 12px; color: var(--color-text-secondary, #9CA3AF); margin-left: 12px; margin-right: auto; font-weight: 400; }

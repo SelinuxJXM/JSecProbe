@@ -22,7 +22,7 @@
   >
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><EditPen /></el-icon> AI分析问题描述</span>
+        <span class="ai-dialog-title"><el-icon><EditPen /></el-icon> AI分析问题描述</span> <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <button class="ai-close-btn" @click="singleDialogVisible = false" title="关闭">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -90,7 +90,7 @@
   <el-dialog v-model="batchProgress.visible" width="600px" :close-on-click-modal="false" :show-close="false" :close-on-press-escape="false" class="ai-batch-dialog">
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><EditPen /></el-icon> AI批量分析问题描述</span>
+        <span class="ai-dialog-title"><el-icon><EditPen /></el-icon> AI批量分析问题描述</span> <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <div class="ai-dialog-header-actions">
           <button class="ai-minimize-btn" @click="batchProgress.visible = false; batchMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -201,6 +201,8 @@ import { ElMessage } from 'element-plus';
 import { EditPen } from '@element-plus/icons-vue';
 import { formatDuration } from '@/utils/format';
 import { stripIssueRiskTail } from '../../../../shared/issue-description';
+import { extractUsedModel } from '@/utils/ai-used-model';
+import { getSelectedModelName } from '@/utils/ai-selected-model';
 
 const props = defineProps<{
   getIssueDomainId: (domainName: string) => string;
@@ -217,6 +219,7 @@ const emit = defineEmits<{
 const singleDialogVisible = ref(false);
 const singleLoading = ref(false);
 const singleResult = ref<string | null>(null);
+const usedModel = ref('');
 const currentIssue = ref<Issue | null>(null);
 const singleStep = ref(0);
 const singleLoadingText = ref('正在读取配置...');
@@ -288,6 +291,7 @@ async function analyzeIssueDescription(issue: Issue) {
   singleDialogVisible.value = true;
   singleLoading.value = true;
   singleResult.value = null;
+  usedModel.value = await getSelectedModelName();
   singleStep.value = 1;
   singleLoadingText.value = singleStepTexts[0];
 
@@ -327,6 +331,7 @@ async function analyzeIssueDescription(issue: Issue) {
     singleLoadingText.value = singleStepTexts[4];
 
     if (res.success && res.data) {
+      usedModel.value = extractUsedModel(res.data);
       // 兜底：剥掉 AI 偶尔带出的风险/后果尾巴，问题描述只保留客观现状
       singleResult.value = stripIssueRiskTail(res.data.content);
     } else if (singleCancelRequested) {
@@ -388,6 +393,7 @@ async function batchAnalyzeIssueDescriptions(issues: Issue[]) {
     return;
   }
   batchCancelled = false;
+  usedModel.value = await getSelectedModelName();
 
 
   batchProgress.value = { visible: true, percent: 0, message: '准备中...', stage: 'init', current: 0, total: issues.length };
@@ -434,6 +440,7 @@ async function batchAnalyzeIssueDescriptions(issues: Issue[]) {
     });
 
     const results: Array<{ issueId: string; description: string; success: boolean }> = [];
+    if (res.success && res.data) usedModel.value = extractUsedModel(res.data);
     if (res.success && res.data) {
       for (const r of res.data.results) {
         results.push({ issueId: r.issueId, description: r.content, success: r.success });

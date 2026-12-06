@@ -371,7 +371,7 @@ interface RiskAiIssue {
  * 单条与批量共用，避免两处 prompt 拼接与解析口径漂移。
  * signal 由调用方持有，支持用户取消。
  */
-async function generateRiskDraft(issue: RiskAiIssue, signal: AbortSignal): Promise<ReturnType<typeof parseRiskAiDraft>> {
+async function generateRiskDraft(issue: RiskAiIssue, signal: AbortSignal): Promise<ReturnType<typeof parseRiskAiDraft> & { modelName?: string }> {
   const db = getDb();
   const configs = await db.select().from(schema.aiConfigs).limit(1);
   if (configs.length === 0) throw new Error('AI未配置');
@@ -411,11 +411,11 @@ async function generateRiskDraft(issue: RiskAiIssue, signal: AbortSignal): Promi
       timeoutMs: 60000,
     }),
   }, signal);
-  return parseRiskAiDraft(runResult.content);
+  return { ...parseRiskAiDraft(runResult.content), modelName: runResult.modelName || '' };
 }
 
 /** 召回候选指引 → 渲染提示词 → 调用 AI → 结构化定级结论 */
-async function generateRiskLevelJudgment(params: RiskLevelJudgeParams, signal: AbortSignal): Promise<RiskLevelJudgment> {
+async function generateRiskLevelJudgment(params: RiskLevelJudgeParams, signal: AbortSignal): Promise<RiskLevelJudgment & { modelName?: string }> {
   const db = getDb();
   const configs = await db.select().from(schema.aiConfigs).limit(1);
   if (configs.length === 0) throw new Error('AI未配置');
@@ -457,7 +457,7 @@ async function generateRiskLevelJudgment(params: RiskLevelJudgeParams, signal: A
       timeoutMs: 60000,
     }),
   }, signal);
-  return parseRiskLevelJudgment(runResult.content, candidates);
+  return { ...parseRiskLevelJudgment(runResult.content, candidates), modelName: runResult.modelName || '' };
 }
 
 function toMajorRiskCatalogItem(r: any): MajorRiskCatalogItem {
@@ -503,7 +503,7 @@ async function getFixedMajorRiskMatch(params: MajorRiskAiParams): Promise<{ item
  * 第一阶段：AI 识别问题是否命中重大风险隐患清单。
  * 只输出 matched / catalogId / catalogTitle / reason，严禁产生三要素与最终判定。
  */
-async function generateMajorRiskMatch(params: MajorRiskAiParams, signal: AbortSignal): Promise<MajorRiskMatchResult> {
+async function generateMajorRiskMatch(params: MajorRiskAiParams, signal: AbortSignal): Promise<MajorRiskMatchResult & { modelName?: string }> {
   const db = getDb();
   const configs = await db.select().from(schema.aiConfigs).limit(1);
   if (configs.length === 0) throw new Error('AI未配置');
@@ -571,7 +571,7 @@ async function generateMajorRiskMatch(params: MajorRiskAiParams, signal: AbortSi
   if (isMajorRiskMatchParseFailed(result)) {
     log.warn(`[重大隐患识别] AI 返回 JSON 解析失败，已按未匹配处理（issueId=${params.issueId}）`);
   }
-  return result;
+  return { ...result, modelName: runResult.modelName || '' };
 }
 
 /**
@@ -579,7 +579,7 @@ async function generateMajorRiskMatch(params: MajorRiskAiParams, signal: AbortSi
  * 清单为空时仍让 AI 基于问题事实与现场记录审慎判定（verdict 倾向 non_major/pending）。
  * 第一阶段已命中的条目为唯一候选，名称与编号沿用识别阶段快照，防止阶段间错配。
  */
-async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSignal): Promise<MajorRiskAiDraft> {
+async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSignal): Promise<MajorRiskAiDraft & { modelName?: string }> {
   const db = getDb();
   const configs = await db.select().from(schema.aiConfigs).limit(1);
   if (configs.length === 0) throw new Error('AI未配置');
@@ -664,7 +664,7 @@ async function generateMajorRiskDraft(params: MajorRiskAiParams, signal: AbortSi
     draft.conclusion = `未从重大风险隐患清单召回到相关条目，无法认定实质吻合，已收敛为非重大风险。${draft.conclusion || ''}`.slice(0, 3000);
     log.warn(`[重大隐患] 空召回场景模型判 major，已收敛为 non_major（issueId=${params.issueId}）`);
   }
-  return draft;
+  return { ...draft, modelName: runResult.modelName || '' };
 }
 
 /**
@@ -688,10 +688,11 @@ async function runBatchAiGeneric(params: {
   onProgress: (currentBatch: number, totalBatches: number, totalItems: number) => void;
   signal: AbortSignal;
   temperature?: number;
-}): Promise<{ byId: Map<string, any>; partial: boolean; failedBatches: number }> {
+}): Promise<{ byId: Map<string, any>; partial: boolean; failedBatches: number; modelNames: string[] }> {
   const { blocks, promptKey, systemContent, isValid, onProgress, signal } = params;
   const BATCH_SIZE = AI_BATCH_SIZE;
   const byId = new Map<string, any>();
+  const usedModels = new Set<string>();
   let partial = false;
   let failedBatches = 0;
 
@@ -726,6 +727,8 @@ async function runBatchAiGeneric(params: {
           timeoutMs: 90000,
         }),
       }, signal);
+      // 收集本批次实际命中的模型名（故障转移后为真正返回结果的那个），供前端弹窗显示
+      if (runResult.modelName) usedModels.add(runResult.modelName);
       const parsed = parseBatchResultsById<any>(runResult.content, isValid);
       if (parsed.partial) partial = true;
       for (const [id, val] of parsed.byId) byId.set(id, val);
@@ -735,7 +738,7 @@ async function runBatchAiGeneric(params: {
       log.warn(`[批量AI] 第 ${bi + 1}/${totalBatches} 批失败:`, err?.message);
     }
   }
-  return { byId, partial, failedBatches };
+  return { byId, partial, failedBatches, modelNames: [...usedModels] };
 }
 
 function calculateTimeout(itemCount: number, imageCount: number, totalImageSizeKB: number, privacyMode: boolean): number {
@@ -2536,6 +2539,7 @@ export function registerAIHandlers(): void {
         success: true,
         data: {
           content,
+          modelName: runResult.modelName || '',
           recalledCount: recalled.found ? recalled.checkpoints.length : 0,
           recalledCheckpoints: recalled.found ? recalled.checkpoints : [],
         },
@@ -2840,7 +2844,7 @@ export function registerAIHandlers(): void {
         log.error('[操作日志] 写入批量分析日志失败:', logErr.message);
       }
 
-      return sanitize({ success: true, data: { content } });
+      return sanitize({ success: true, data: { content, modelName: runResult.modelName || '' } });
     } catch (error: any) {
       const rawMessage = error?.message || 'AI分析失败';
       const message = friendlyAiError(rawMessage);
@@ -2947,7 +2951,7 @@ export function registerAIHandlers(): void {
         log.error('[操作日志] 写入AI分析问题日志失败:', logErr.message);
       }
 
-      return sanitize({ success: true, data: { content } });
+      return sanitize({ success: true, data: { content, modelName: runResult.modelName || '' } });
     } catch (error: any) {
       log.error('[ai:analyzeIssue] 错误:', error.message);
       log.error('AI分析问题错误:', error);
@@ -3009,7 +3013,7 @@ export function registerAIHandlers(): void {
         message: canceled ? '已取消' : '分析完成',
         ...toDoneProgress(issues.length),
       });
-      return sanitize({ success: true, data: { results, canceled } });
+      return sanitize({ success: true, data: { results, canceled, modelNames: batch.modelNames } });
     } catch (error: any) {
       log.error('[ai:batchAnalyzeIssueDescriptions] 错误:', error?.message);
       return sanitize({ success: false, error: { code: 'AI_BATCH_ISSUE_DESC_ERROR', message: error?.message || '批量分析失败' } });
@@ -3108,7 +3112,7 @@ export function registerAIHandlers(): void {
         log.error('[操作日志] 写入AI分析问题描述日志失败:', logErr.message);
       }
 
-      return sanitize({ success: true, data: { content } });
+      return sanitize({ success: true, data: { content, modelName: runResult.modelName || '' } });
     } catch (error: any) {
       log.error('[ai:analyzeIssueDescription] 错误:', error.message);
       log.error('AI分析问题描述错误:', error);
@@ -3249,7 +3253,7 @@ export function registerAIHandlers(): void {
       } catch (logErr: any) {
         log.error('[操作日志] 写入AI批量风险分析日志失败:', logErr.message);
       }
-      return sanitize({ success: true, data: { results, canceled } });
+      return sanitize({ success: true, data: { results, canceled, modelNames: batch.modelNames } });
     } catch (error: any) {
       log.error('[ai:batchAnalyzeRisks] 错误:', error?.message || error);
       return sanitize({
@@ -3421,7 +3425,7 @@ export function registerAIHandlers(): void {
       } catch (logErr: any) {
         log.error('[操作日志] 写入AI批量重大风险隐患识别日志失败:', logErr.message);
       }
-      return sanitize({ success: true, data: { results, canceled } });
+      return sanitize({ success: true, data: { results, canceled, modelNames: batch.modelNames } });
     } catch (error: any) {
       log.error('[ai:batchMatchMajorRisks] 错误:', error?.message || error);
       return sanitize({
@@ -3599,7 +3603,7 @@ export function registerAIHandlers(): void {
       } catch (logErr: any) {
         log.error('[操作日志] 写入AI批量重大风险隐患识别日志失败:', logErr.message);
       }
-      return sanitize({ success: true, data: { results, canceled } });
+      return sanitize({ success: true, data: { results, canceled, modelNames: batch.modelNames } });
     } catch (error: any) {
       log.error('[ai:batchAnalyzeMajorRisks] 错误:', error?.message || error);
       return sanitize({
@@ -3748,7 +3752,7 @@ export function registerAIHandlers(): void {
       } catch (logErr: any) {
         log.error('[操作日志] 写入AI批量定级日志失败:', logErr.message);
       }
-      return sanitize({ success: true, data: { results, canceled } });
+      return sanitize({ success: true, data: { results, canceled, modelNames: batch.modelNames } });
     } catch (error: any) {
       log.error('[ai:batchJudgeRiskLevels] 错误:', error?.message || error);
       return sanitize({
@@ -3872,7 +3876,7 @@ export function registerAIHandlers(): void {
         log.error('[操作日志] 写入批量问题分析日志失败:', logErr.message);
       }
 
-      return sanitize({ success: true, data: { results, canceled } });
+      return sanitize({ success: true, data: { results, canceled, modelNames: batch.modelNames } });
     } catch (error: any) {
       sendProgress({ stage: 'error', message: error.message || '分析失败', percent: 0, current: 0, total: rawParams.issues?.length || 0 });
       log.error('[ai:batchAnalyzeIssues] 错误:', error.message);
@@ -4356,7 +4360,7 @@ export function registerAIHandlers(): void {
         description: `AI推荐核查方法: 控制点=${params.controlPoint || ''}, 库内${commands.length}条, AI方法${aiMethods.length}条`,
       });
 
-      return sanitize({ success: true, data: { commands, aiMethods } });
+      return sanitize({ success: true, data: { commands, aiMethods, modelName: runResult.modelName || '' } });
     } catch (error: any) {
       log.error('[ai:recommendCommands] 错误:', error.message);
       return sanitize({
@@ -4386,6 +4390,8 @@ export function registerAIHandlers(): void {
       batchLabels?: string[];
       batchAssetCounts?: number[];
       identifiedCount?: number;
+      /** true=当前批已提交 AI、正在等待生成（此时资产尚未解析入账，计数必为已完成批次累计值） */
+      awaitingAi?: boolean;
     }) => {
       try { _e.sender.send('ai:assetIdentifyProgress', data); } catch (innerErr: any) {
         log.warn('[ai:identifyAssets] 发送进度失败:', innerErr.message);
@@ -4490,6 +4496,8 @@ export function registerAIHandlers(): void {
       });
       // 每批识别出的资产数（索引对应批次），供前端逐批清单展示产出；失败批保持 0
       const batchAssetCounts: number[] = new Array(totalBatches).fill(0);
+      // 各批实际命中的模型名（故障转移后为真正返回结果的那个），供前端显示实际使用模型
+      const usedModelNames = new Set<string>();
       // Planning 阶段：让前端提前知道总批数与每批内容，用于渲染逐批进度清单
       sendProgress({
         stage: 'planning',
@@ -4611,6 +4619,7 @@ export function registerAIHandlers(): void {
           batchLabels,
           batchAssetCounts: [...batchAssetCounts],
           identifiedCount: allAssets.length,
+          awaitingAi: true,
         });
 
         let runResult: any;
@@ -4633,6 +4642,7 @@ export function registerAIHandlers(): void {
           continue;
         }
 
+        if (runResult.modelName) usedModelNames.add(runResult.modelName);
         const parseResult = parseAssetsJson(runResult.content);
         if (parseResult.partial) {
           anyTruncated = true;
@@ -4674,6 +4684,7 @@ export function registerAIHandlers(): void {
           batchLabels,
           batchAssetCounts: [...batchAssetCounts],
           identifiedCount: allAssets.length,
+          awaitingAi: false,
         });
       }
 
@@ -4721,10 +4732,11 @@ export function registerAIHandlers(): void {
         batchLabels,
         batchAssetCounts: [...batchAssetCounts],
         identifiedCount: assets.length,
+        awaitingAi: false,
       });
       return sanitize({
         success: true,
-        data: { assets, warnings: docWarnings, truncated: anyTruncated, capped },
+        data: { assets, warnings: docWarnings, truncated: anyTruncated, capped, modelNames: [...usedModelNames] },
       });
     } catch (error: any) {
       log.error('[ai:identifyAssets] 错误:', error.message);
@@ -4844,7 +4856,7 @@ export function registerAIHandlers(): void {
       }
 
       sendProgress({ stage: 'done', message: `识别完成，共 ${domains.length} 个安全域`, percent: 100 });
-      return sanitize({ success: true, data: { domains, overview, partial } });
+      return sanitize({ success: true, data: { domains, overview, partial, modelName: runResult.modelName || '' } });
     } catch (error: any) {
       log.error('[ai:analyzeTopology] 错误:', error.message);
       sendProgress({ stage: 'error', message: error.message || '拓扑图识别失败', percent: 0 });
@@ -4962,7 +4974,7 @@ export function registerAIHandlers(): void {
         description: `缺失资产提醒: 发现${missing.length}项缺失类别`,
       });
 
-      return sanitize({ success: true, data: { missing } });
+      return sanitize({ success: true, data: { missing, modelName: runResult.modelName || '' } });
     } catch (error: any) {
       log.error('[ai:checkMissingAssets] 错误:', error.message);
       return sanitize({
@@ -5179,6 +5191,7 @@ export function registerAIHandlers(): void {
           insight,
           alerts: triggeredAlerts,
           alertAdvices,
+          modelName: runResult.modelName || '',
         },
       });
     } catch (error: any) {
@@ -5301,6 +5314,7 @@ export function registerAIHandlers(): void {
           summary: String(parsed.summary || '').slice(0, 1500),
           keyDiffs,
           advice: String(parsed.advice || '').slice(0, 1500),
+          modelName: runResult.modelName || '',
         },
       });
     } catch (error: any) {
@@ -5443,6 +5457,7 @@ export function registerAIHandlers(): void {
           domains,
           nonCompliantSamples,
           stats: summary,
+          modelName: runResult.modelName || '',
         },
       });
     } catch (error: any) {

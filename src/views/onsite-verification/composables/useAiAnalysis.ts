@@ -1,6 +1,8 @@
 import { ref, computed, nextTick, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { parseAiCompliance } from '../../../../shared/assessment-result';
+import { extractUsedModel } from '../../../utils/ai-used-model';
+import { getSelectedModelName } from '../../../utils/ai-selected-model';
 import { requirementTextMatches } from '../utils/requirement-match';
 import {
   stripVerdictTail,
@@ -322,6 +324,8 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
   const aiStep = ref(0);
   const aiCurrentRow = ref<any>(null);
   const aiAnalysisResult = ref<any>(null);
+  /** 本次 AI 实际命中的模型名（故障转移后真正返回结果的那个），等待期为待定 */
+  const aiUsedModel = ref('');
   /** 逐点覆盖校验告警（AI 漏掉测评点时有值） */
   const aiWarning = ref('');
 
@@ -474,6 +478,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
     // 原先排在弹窗之前，点击后会有一段时间界面毫无反应，容易被当成没点上而重复点击。
     aiCurrentRow.value = row;
     aiAnalysisResult.value = null;
+    aiUsedModel.value = await getSelectedModelName();
     aiWarning.value = '';
     aiDialogVisible.value = true;
     aiLoading.value = true;
@@ -602,6 +607,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
       await nextTick();
 
       if (res.success && res.data) {
+        aiUsedModel.value = extractUsedModel(res.data);
         try {
           const content = res.data.content;
 
@@ -893,6 +899,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
     }
     const runToken = ++batchRunToken;
     batchAiLoading.value = true;
+    aiUsedModel.value = await getSelectedModelName();
     batchCancelled.value = false;
     batchAiProgress.value = {
       visible: true, percent: 2, message: '正在准备分析数据...', stage: 'init',
@@ -1022,6 +1029,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
           lastBatchMessage = batchRes.error?.message || 'AI分析失败';
           break;
         }
+        aiUsedModel.value = extractUsedModel(batchRes.data);
         const parsed = parseBatchAiContent(batchRes.data.content);
         // AI 只返回"匹配上"的测评项时，漏掉的项也必须留记录：按未实现补齐。
         // 但整批解析失败（零结果）或 partial（JSON 损坏后逐对象救回，即输出被截断）
@@ -1203,6 +1211,7 @@ export function useAiAnalysis(options: UseAiAnalysisOptions) {
     aiWaitPercent,
     aiCurrentRow,
     aiAnalysisResult,
+    aiUsedModel,
     aiWarning,
 
     // 批量 AI 分析状态

@@ -141,7 +141,7 @@ const aiService = {
     ipcRenderer.on('ai:progress', handler);
     return () => ipcRenderer.removeListener('ai:progress', handler);
   },
-  onAssetIdentifyProgress: (callback: (data: { stage: string; message: string; percent: number; currentBatch?: number; totalBatches?: number; batchLabels?: string[]; batchAssetCounts?: number[]; identifiedCount?: number }) => void) => {
+  onAssetIdentifyProgress: (callback: (data: { stage: string; message: string; percent: number; currentBatch?: number; totalBatches?: number; batchLabels?: string[]; batchAssetCounts?: number[]; identifiedCount?: number; awaitingAi?: boolean }) => void) => {
     const handler = (_e: IpcRendererEvent, data: any) => callback(data);
     ipcRenderer.on('ai:assetIdentifyProgress', handler);
     return () => ipcRenderer.removeListener('ai:assetIdentifyProgress', handler);
