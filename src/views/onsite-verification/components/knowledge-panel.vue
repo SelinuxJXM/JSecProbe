@@ -129,12 +129,20 @@
     <!-- AI 推荐核查方法结果对话框 -->
     <el-dialog
       v-model="aiRecommendVisible"
-      title="AI 智能推荐核查方法"
       width="560px"
       append-to-body
       :close-on-click-modal="false"
       @close="handleAiRecommendClose"
     >
+      <template #header>
+        <div class="ai-rc-header">
+          <span>AI 智能推荐核查方法</span>
+          <span class="ai-used-model-inline">实际使用：{{ aiRecommendModel || '模型待定' }}</span>
+          <button class="ai-rc-close" @click="aiRecommendVisible = false" title="关闭">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </template>
       <div v-if="aiRecommendLoading" class="ai-rc-loading">
         <div class="ai-rc-spinner"></div>
         <span>正在根据测评项与资产信息匹配核查方法与命令...</span>
@@ -208,6 +216,8 @@
 import { ref, shallowRef, computed } from 'vue';
 import { ElMessage } from 'element-plus';
 import FilePreviewDialog from './file-preview-dialog.vue';
+import { extractUsedModel } from '@/utils/ai-used-model';
+import { getSelectedModelName } from '@/utils/ai-selected-model';
 
 // 类型定义
 interface CommandItem {
@@ -370,6 +380,7 @@ function handleQuoteCommand(cmd: CommandItem) {
 const aiRecommendVisible = ref(false);
 const aiRecommendLoading = ref(false);
 const aiRecommendResults = ref<any[]>([]);
+const aiRecommendModel = ref('');
 const aiRecommendMethods = ref<any[]>([]);
 const savedAiCommands = ref<Set<string>>(new Set());
 
@@ -407,10 +418,12 @@ async function openAiRecommend() {
   aiRecommendLoading.value = true;
   aiRecommendResults.value = [];
   aiRecommendMethods.value = [];
+  aiRecommendModel.value = await getSelectedModelName();
   savedAiCommands.value = new Set();
   try {
     const res = await window.api.ai.recommendCommands(params);
     if (res.success && res.data) {
+      aiRecommendModel.value = extractUsedModel(res.data);
       aiRecommendResults.value = res.data.commands || [];
       aiRecommendMethods.value = res.data.aiMethods || [];
       if (aiRecommendResults.value.length === 0 && aiRecommendMethods.value.length === 0) {
@@ -958,6 +971,27 @@ loadKnowledgeBase();
 }
 
 /* AI 推荐对话框 */
+.ai-rc-header {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.ai-rc-close {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary, #9CA3AF);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  &:hover {
+    background: var(--color-bg-hover, rgba(0, 0, 0, 0.06));
+    color: var(--color-text-primary, #111827);
+  }
+}
 .ai-rc-loading {
   display: flex;
   flex-direction: column;

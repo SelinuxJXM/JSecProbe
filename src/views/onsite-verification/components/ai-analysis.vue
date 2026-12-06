@@ -36,6 +36,7 @@
     <template #header>
       <div class="ai-progress-header">
         <span class="ai-progress-title"><el-icon><MagicStick /></el-icon> AI智能分析</span>
+        <span class="ai-used-model-inline">实际使用：{{ aiUsedModel || '模型待定' }}</span>
         <div class="ai-progress-header-actions">
           <button v-if="aiLoading" class="ai-minimize-btn" @click="aiDialogVisible = false; aiDialogMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -166,6 +167,7 @@
     <template #header>
       <div class="ai-progress-header">
         <span class="ai-progress-title"><el-icon><MagicStick /></el-icon> AI批量分析</span>
+        <span class="ai-used-model-inline">实际使用：{{ aiUsedModel || '模型待定' }}</span>
         <div class="ai-progress-header-actions">
           <button v-if="batchAiProgress.percent < 100 && batchAiProgress.stage !== 'error'" class="ai-minimize-btn" @click="batchAiProgress.visible = false; batchAiMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -323,6 +325,7 @@ const {
   aiWaitPercent,
   aiCurrentRow,
   aiAnalysisResult,
+  aiUsedModel,
   aiWarning,
   batchAiProgress,
   batchAiMinimized,
@@ -372,6 +375,7 @@ defineExpose({
   aiStep,
   aiCurrentRow,
   aiAnalysisResult,
+  aiUsedModel,
   aiWarning,
   batchAiProgress,
   batchAiMinimized,

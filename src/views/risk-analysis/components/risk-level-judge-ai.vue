@@ -23,7 +23,7 @@
   >
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><Aim /></el-icon> AI判定指引自动定级</span>
+        <span class="ai-dialog-title"><el-icon><Aim /></el-icon> AI判定指引自动定级</span> <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <button class="ai-close-btn" @click="closeSingleDialog" title="关闭">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -84,7 +84,7 @@
   <el-dialog v-model="batchVisible" width="600px" :close-on-click-modal="false" :show-close="false" :close-on-press-escape="false" class="ai-batch-dialog" append-to-body>
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><Aim /></el-icon> AI批量判定指引自动定级</span>
+        <span class="ai-dialog-title"><el-icon><Aim /></el-icon> AI批量判定指引自动定级</span> <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <div class="ai-dialog-header-actions">
           <button class="ai-minimize-btn" @click="batchVisible = false; batchMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -191,6 +191,8 @@ import { ref, computed, onBeforeUnmount } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Aim } from '@element-plus/icons-vue';
 import { formatDuration } from '@/utils/format';
+import { extractUsedModel } from '@/utils/ai-used-model';
+import { getSelectedModelName } from '@/utils/ai-selected-model';
 import type { RiskLevelJudgeParams, RiskLevelJudgment, RiskLevelJudgeResult } from '../../../../shared/types';
 
 const emit = defineEmits<{
@@ -214,6 +216,7 @@ const singleStep = ref(0);
 const singleMessage = ref('');
 const singleError = ref('');
 const singleResult = ref<RiskLevelJudgment | null>(null);
+const usedModel = ref('');
 const singleMinimized = ref(false);
 
 function progressTick(step: number, message: string) {
@@ -259,6 +262,7 @@ async function judgeOne(params: RiskLevelJudgeParams): Promise<RiskLevelJudgment
   singleLoading.value = true;
   singleError.value = '';
   singleResult.value = null;
+  usedModel.value = await getSelectedModelName();
   singleStep.value = 1;
   singleMessage.value = '正在读取AI配置…';
   try {
@@ -270,6 +274,7 @@ async function judgeOne(params: RiskLevelJudgeParams): Promise<RiskLevelJudgment
       return null;
     }
     progressTick(5, '生成判定完成');
+    usedModel.value = extractUsedModel(res.data);
     singleResult.value = res.data;
     const ok = await writeBack(params.issueId || '', res.data.level);
     if (!ok) return null;
@@ -341,6 +346,7 @@ async function judgeBatch(issues: RiskLevelJudgeParams[]): Promise<void> {
   batchVisible.value = true;
   batchMinimized.value = false;
   batchLoading.value = true;
+  usedModel.value = await getSelectedModelName();
   batchPercent.value = 0;
   batchMessage.value = '准备中...';
   batchStage.value = 'init';
@@ -377,6 +383,7 @@ async function judgeBatch(issues: RiskLevelJudgeParams[]): Promise<void> {
   try {
     const res = await window.api.ai.batchJudgeRiskLevels({ issues });
     if (!res.success || !res.data) throw new Error(res.error?.message || 'AI批量判定失败');
+    usedModel.value = extractUsedModel(res.data);
 
     const results: RiskLevelJudgeResult[] = res.data.results;
     const canceled = !!res.data.canceled;

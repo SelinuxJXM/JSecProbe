@@ -22,7 +22,7 @@
   >
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI问题分析</span>
+        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI问题分析</span> <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <button class="ai-close-btn" @click="singleDialogVisible = false" title="关闭">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -91,7 +91,7 @@
   <el-dialog v-model="batchProgress.visible" width="600px" :close-on-click-modal="false" :show-close="false" :close-on-press-escape="false" class="ai-batch-dialog">
     <template #header>
       <div class="ai-dialog-header">
-        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI批量分析问题分析</span>
+        <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI批量分析问题分析</span> <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <div class="ai-dialog-header-actions">
           <button class="ai-minimize-btn" @click="batchProgress.visible = false; batchMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -201,6 +201,8 @@ import { ElMessage } from 'element-plus';
 import { MagicStick } from '@element-plus/icons-vue';
 import type { Issue } from '../../../../shared/types';
 import { formatDuration } from '@/utils/format';
+import { extractUsedModel } from '@/utils/ai-used-model';
+import { getSelectedModelName } from '@/utils/ai-selected-model';
 
 const props = defineProps<{
   getIssueDomainId: (domainName: string) => string;
@@ -221,6 +223,7 @@ const currentIssue = ref<Issue | null>(null);
 const singleStep = ref(0);
 const singleLoadingText = ref('正在读取配置...');
 const singleElapsed = ref(0);
+const usedModel = ref('');
 
 const singleStepTexts = [
   '正在读取配置...',
@@ -301,6 +304,7 @@ async function analyzeIssue(issue: Issue) {
   singleDialogVisible.value = true;
   singleLoading.value = true;
   singleResult.value = null;
+  usedModel.value = await getSelectedModelName();
   singleStep.value = 1;
   singleLoadingText.value = singleStepTexts[0];
   singleElapsed.value = 0;
@@ -346,6 +350,7 @@ async function analyzeIssue(issue: Issue) {
 
     if (res.success && res.data) {
       singleResult.value = res.data.result;
+      usedModel.value = extractUsedModel(res.data);
     } else if (singleCancelRequested) {
       // 取消不等于失败：静默复位，不弹"分析失败"
     } else {
@@ -406,6 +411,7 @@ async function batchAnalyzeIssues(issues: Issue[]) {
 
 
   batchLoading.value = true;
+  usedModel.value = await getSelectedModelName();
   batchProgress.value = { visible: true, percent: 0, message: '准备中...', stage: 'init', current: 0, total: issues.length };
   batchMinimized.value = false;
   batchElapsedTime.value = 0;
@@ -449,6 +455,7 @@ async function batchAnalyzeIssues(issues: Issue[]) {
     };
 
     const res = await window.api.ai.batchAnalyzeRisks(params);
+    if (res.success && res.data) usedModel.value = extractUsedModel(res.data);
 
 
     if (res.success && res.data?.canceled) {

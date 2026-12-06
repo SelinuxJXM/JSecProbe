@@ -375,6 +375,7 @@ export interface RiskAnalysisListResult {
 /** AI 生成的风险分析结果草稿（仅一段文本，落库统一走 riskAnalysis:save） */
 export interface RiskAiDraft {
   result: string;
+  modelName?: string;
 }
 
 /** 批量风险分析进度推送（ai:batchRiskProgress 事件） */
@@ -395,6 +396,7 @@ export interface RiskLevelJudgment {
   matchedTitle?: string;
   /** 判定依据（40～90 字） */
   reason: string;
+  modelName?: string;
 }
 
 /** 单条 / 批量风险等级判定输入 */
@@ -522,6 +524,7 @@ export interface MajorRiskAiDraft {
   frequency: string;
   verdict: MajorRiskVerdict;
   conclusion: string;
+  modelName?: string;
 }
 
 /** 单条 AI 识别输入：问题描述来自风险分析页，附现场记录检索片段 */
@@ -549,6 +552,7 @@ export interface MajorRiskMatchResult {
   reason: string;
   success: boolean;
   error?: string;
+  modelName?: string;
 }
 
 /** 第一阶段识别结果落库：批量、带项目归属校验；重复识别会覆盖旧结果（前端须先确认） */
@@ -1196,17 +1200,17 @@ export interface ApiBridge {
     chatStream: (params: { messages: ChatMessageWithAttachments[]; model?: string; temperature?: number; context?: string; requestId: string }) => Promise<IpcResponse<AiChatStreamResult>>;
     onChatChunk: (callback: (data: AiChatStreamChunk) => void) => () => void;
     cancelChat: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    analyzeAssessment: (params: { controlPoint: string; requirement: string; command: string; result: string; screenshots?: string[]; ocrPreprocess?: boolean; standardId?: string; itemId?: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string; level?: number }) => Promise<IpcResponse<{ content: string; recalledCount?: number; recalledCheckpoints?: string[] }>>;
+    analyzeAssessment: (params: { controlPoint: string; requirement: string; command: string; result: string; screenshots?: string[]; ocrPreprocess?: boolean; standardId?: string; itemId?: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string; level?: number }) => Promise<IpcResponse<{ content: string; recalledCount?: number; recalledCheckpoints?: string[]; modelName?: string }>>;
     cancelSingleAnalysis: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    batchAnalyzeScreenshots: (params: { items: { id: string; controlPoint: string; requirement: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string }[]; screenshots: string[]; documents?: { name: string; content: string }[]; ocrPreprocess?: boolean; level?: number }) => Promise<IpcResponse<{ content: string }>>;
+    batchAnalyzeScreenshots: (params: { items: { id: string; controlPoint: string; requirement: string; domain?: string; assetCategory?: string; assetOs?: string; assetName?: string }[]; screenshots: string[]; documents?: { name: string; content: string }[]; ocrPreprocess?: boolean; level?: number }) => Promise<IpcResponse<{ content: string; modelName?: string }>>;
     cancelBatchScreenshots: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    analyzeIssue: (params: { issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; projectId?: string; itemId?: string }) => Promise<IpcResponse<{ content: string }>>;
+    analyzeIssue: (params: { issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; projectId?: string; itemId?: string }) => Promise<IpcResponse<{ content: string; modelName?: string }>>;
     cancelIssue: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    analyzeIssueDescription: (params: { issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; projectId?: string; itemId?: string }) => Promise<IpcResponse<{ content: string }>>;
+    analyzeIssueDescription: (params: { issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; projectId?: string; itemId?: string }) => Promise<IpcResponse<{ content: string; modelName?: string }>>;
     /** 批量分析问题描述（分批次，一次多条） */
-    batchAnalyzeIssueDescriptions: (params: { issues: Array<{ issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string }> }) => Promise<IpcResponse<{ results: Array<{ issueId: string; content: string; success: boolean; error?: string }>; canceled?: boolean }>>;
+    batchAnalyzeIssueDescriptions: (params: { issues: Array<{ issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string }> }) => Promise<IpcResponse<{ results: Array<{ issueId: string; content: string; success: boolean; error?: string }>; canceled?: boolean; modelNames?: string[] }>>;
     cancelIssueDescription: () => Promise<IpcResponse<{ canceled: boolean }>>;
-    batchAnalyzeIssues: (params: { issues: Array<{ issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; itemId?: string }>; projectId?: string }) => Promise<IpcResponse<{ results: Array<{ issueId: string; suggestion: string; success: boolean; error?: string }>; canceled?: boolean }>>;
+    batchAnalyzeIssues: (params: { issues: Array<{ issueId: string; issueTitle: string; issueDescription: string; securityDomain: string; controlPoint: string; controlName: string; standardId?: string; itemId?: string }>; projectId?: string }) => Promise<IpcResponse<{ results: Array<{ issueId: string; suggestion: string; success: boolean; error?: string }>; canceled?: boolean; modelNames?: string[] }>>;
     cancelBatchIssueAnalysis: () => Promise<IpcResponse<{ canceled: boolean }>>;
     analyzeRisk: (params: {
       issueId?: string;
@@ -1230,13 +1234,14 @@ export interface ApiBridge {
       assetName?: string;
       riskLevel?: string;
       rectificationSuggestion?: string;
-    }> }) => Promise<IpcResponse<{ results: Array<{ issueId: string; draft?: RiskAiDraft; success: boolean; error?: string }>; canceled?: boolean }>>;
+    }> }) => Promise<IpcResponse<{ results: Array<{ issueId: string; draft?: RiskAiDraft; success: boolean; error?: string }>; canceled?: boolean; modelNames?: string[] }>>;
     onBatchRiskProgress: (callback: (data: RiskBatchProgress) => void) => () => void;
     /** 重大风险隐患第一阶段：AI 识别问题是否命中清单（不做三要素、不给最终判定） */
     matchMajorRisk: (params: MajorRiskAiParams) => Promise<IpcResponse<MajorRiskMatchResult>>;
     batchMatchMajorRisks: (params: { issues: MajorRiskAiParams[] }) => Promise<IpcResponse<{
       results: MajorRiskMatchResult[];
       canceled?: boolean;
+      modelNames?: string[];
     }>>;
     /** 重大风险隐患第二阶段：对已命中的问题做三要素分析 + 最终判定 */
     analyzeMajorRisk: (params: MajorRiskAiParams) => Promise<IpcResponse<MajorRiskAiDraft>>;
@@ -1244,10 +1249,11 @@ export interface ApiBridge {
     batchAnalyzeMajorRisks: (params: { issues: MajorRiskAiParams[] }) => Promise<IpcResponse<{
       results: Array<{ issueId: string; draft?: MajorRiskAiDraft; success: boolean; error?: string }>;
       canceled?: boolean;
+      modelNames?: string[];
     }>>;
     onBatchMajorRiskProgress: (callback: (data: MajorRiskBatchProgress) => void) => () => void;
     judgeRiskLevel: (params: RiskLevelJudgeParams) => Promise<IpcResponse<RiskLevelJudgment>>;
-    batchJudgeRiskLevels: (params: { issues: RiskLevelJudgeParams[] }) => Promise<IpcResponse<{ results: RiskLevelJudgeResult[]; canceled: boolean }>>;
+    batchJudgeRiskLevels: (params: { issues: RiskLevelJudgeParams[] }) => Promise<IpcResponse<{ results: RiskLevelJudgeResult[]; canceled: boolean; modelNames?: string[] }>>;
     cancelRiskLevelJudge: () => Promise<IpcResponse<{ canceled: boolean }>>;
     onBatchRiskLevelProgress: (callback: (data: RiskBatchProgress) => void) => () => void;
     searchKnowledge: (params: { question: string }) => Promise<IpcResponse<{ content: string; modelName?: string; referencedDocs: Array<{ id: string; title: string }> }>>;
@@ -1261,13 +1267,15 @@ export interface ApiBridge {
         reason: string;
         source: 'ai';
       }>;
+      modelName?: string;
     }>>;
-    identifyAssets: (params: { projectId?: string; systemName?: string; description?: string; imagePaths?: string[]; documents?: string[]; ocrPreprocess?: boolean }) => Promise<IpcResponse<{ assets: Array<Record<string, any>>; warnings?: string[]; truncated?: boolean; capped?: boolean }>>;
-    checkMissingAssets: (params: { projectId?: string; systemName?: string }) => Promise<IpcResponse<{ missing: Array<{ category: string; risk: string; suggestion: string }> }>>;
+    identifyAssets: (params: { projectId?: string; systemName?: string; description?: string; imagePaths?: string[]; documents?: string[]; ocrPreprocess?: boolean }) => Promise<IpcResponse<{ assets: Array<Record<string, any>>; warnings?: string[]; truncated?: boolean; capped?: boolean; modelNames?: string[] }>>;
+    checkMissingAssets: (params: { projectId?: string; systemName?: string }) => Promise<IpcResponse<{ missing: Array<{ category: string; risk: string; suggestion: string }>; modelName?: string }>>;
     dashboardInsight: () => Promise<IpcResponse<{
       insight: string;
       alerts: Array<{ key: string; severity: string; title: string; detail: string }>;
       alertAdvices: Array<{ key: string; advice: string }>;
+      modelName?: string;
     }>>;
     explainStandardDiff: (params: {
       baseStandard: string;
@@ -1278,6 +1286,7 @@ export interface ApiBridge {
       summary: string;
       keyDiffs: Array<{ domain: string; point: string; impact: string }>;
       advice: string;
+      modelName?: string;
     }>>;
     standardComplianceGap: (params: { projectId: string; standardId: string; precomputed?: { domains?: Array<Record<string, any>>; summary?: Record<string, any>; nonCompliantSamples?: Array<Record<string, any>> } }) => Promise<IpcResponse<{
       summary: string;
@@ -1285,6 +1294,7 @@ export interface ApiBridge {
       domains: Array<Record<string, any>>;
       nonCompliantSamples: Array<Record<string, any>>;
       stats: Record<string, any>;
+      modelName?: string;
     }>>;
     getConfig: () => Promise<IpcResponse<any>>;
     saveConfig: (config: { apiBase: string; apiKey: string; model: string; temperature: number; privacyMode?: number; sensitiveWords?: string; mode?: string; localEngine?: 'ollama' | 'herdsman'; ollamaModel?: string; ollamaUrl?: string; herdsmanUrl?: string; herdsmanModel?: string; ocrPreprocess?: boolean; proxyMode?: 'system' | 'manual' | 'none'; proxyUrl?: string | null }) => Promise<IpcResponse<void>>;
@@ -1297,9 +1307,9 @@ export interface ApiBridge {
     testModelConnection: (modelId: string) => Promise<IpcResponse<any>>;
     getProgress: () => Promise<IpcResponse<{ stage: string; message: string; percent: number; timestamp: number } | null>>;
     onAnalysisProgress: (callback: (data: { stage: string; message: string; percent: number; scope?: string }) => void) => () => void;
-    onAssetIdentifyProgress: (callback: (data: { stage: string; message: string; percent: number; currentBatch?: number; totalBatches?: number; batchLabels?: string[]; batchAssetCounts?: number[]; identifiedCount?: number }) => void) => () => void;
+    onAssetIdentifyProgress: (callback: (data: { stage: string; message: string; percent: number; currentBatch?: number; totalBatches?: number; batchLabels?: string[]; batchAssetCounts?: number[]; identifiedCount?: number; awaitingAi?: boolean }) => void) => () => void;
     /** 拓扑图分区分域识别（独立按钮，不触碰资产） */
-    analyzeTopology: (params: { projectId?: string; systemName?: string; imagePaths?: string[] }) => Promise<IpcResponse<{ domains: Array<{ name: string; description: string }>; overview?: string; partial?: boolean }>>;
+    analyzeTopology: (params: { projectId?: string; systemName?: string; imagePaths?: string[] }) => Promise<IpcResponse<{ domains: Array<{ name: string; description: string }>; overview?: string; partial?: boolean; modelName?: string }>>;
     onTopologyProgress: (callback: (data: { stage: string; message: string; percent: number }) => void) => () => void;
     onBatchIssueProgress: (callback: (data: { stage: string; message: string; percent: number; current: number; total: number }) => void) => () => void;
     onBatchIssueDescProgress: (callback: (data: { stage: string; message: string; percent: number; current: number; total: number }) => void) => () => void;

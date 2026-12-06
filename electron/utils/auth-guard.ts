@@ -71,7 +71,16 @@ export function requireAuth(event: IpcMainInvokeEvent): void {
   // app.isPackaged：IDE（本身是 Electron 应用）可能向子进程注入
   // ELECTRON_FORCE_IS_PACKAGED=true，导致 dev 模式被误判为打包态而拒绝 localhost 来源
   const prefixes = trustedRendererPrefixes();
-  const isTrusted = prefixes.some((prefix) => url.startsWith(prefix));
+  // Windows 盘符大小写不敏感：pathToFileURL() 把盘符规范成小写（e:），而 Electron
+  // loadFile() 生成的 URL 保留大写盘符（E:），直接 startsWith 会误判为不可信来源，
+  // 导致 file 模式（JSECPROBE_DEV_FILE=1）与打包态的全部 IPC 被拒。
+  // 只归一化 file:/// 后的盘符字母，不扩大信任范围（仍限定本应用产物目录）。
+  const normalizeDrive = (value: string): string =>
+    value.replace(/^(file:\/\/\/)([A-Za-z]:)/, (_all, head: string, drive: string) =>
+      head + drive.toLowerCase()
+    );
+  const normalizedUrl = normalizeDrive(url);
+  const isTrusted = prefixes.some((prefix) => normalizedUrl.startsWith(normalizeDrive(prefix)));
 
   // 空 URL（尚未完成导航的 frame）：保持放行，避免误伤 preload 的首批调用
   const isEmpty = url === "" || url === "about:blank";

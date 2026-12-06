@@ -63,9 +63,11 @@
       <div class="loading-spinner"></div>
       <p class="loading-text">{{ singleLoadingText }}</p>
       <p v-if="singleElapsed > 0" class="loading-elapsed">已等待 {{ singleElapsed }} 秒</p>
+      <p class="ai-used-model">实际使用模型：{{ usedModel || '模型待定' }}</p>
     </div>
 
     <div v-else-if="singleResult" class="ai-result-area">
+      <p class="ai-used-model">实际使用模型：{{ usedModel || '-' }}</p>
       <div class="result-section">
         <div class="section-title">问题标题</div>
         <div class="section-content">{{ currentIssue?.issueTitle || '-' }}</div>
@@ -92,6 +94,7 @@
     <template #header>
       <div class="ai-dialog-header">
         <span class="ai-dialog-title"><el-icon><MagicStick /></el-icon> AI批量分析整改建议</span>
+        <span class="ai-used-model-inline">实际使用：{{ usedModel || '模型待定' }}</span>
         <div class="ai-dialog-header-actions">
           <button class="ai-minimize-btn" @click="batchProgress.visible = false; batchMinimized = true" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -201,6 +204,8 @@ import { ElMessage } from 'element-plus';
 import { MagicStick } from '@element-plus/icons-vue';
 import type { Issue } from '../../../../shared/types';
 import { formatDuration } from '@/utils/format';
+import { extractUsedModel } from '@/utils/ai-used-model';
+import { getSelectedModelName } from '@/utils/ai-selected-model';
 
 const props = defineProps<{
   getIssueDomainId: (domainName: string) => string;
@@ -221,6 +226,8 @@ const currentIssue = ref<Issue | null>(null);
 const singleStep = ref(0);
 const singleLoadingText = ref('正在读取配置...');
 const singleElapsed = ref(0);
+/** 本次 AI 实际命中的模型名（故障转移后真正返回结果的那个），等待期为待定 */
+const usedModel = ref('');
 
 const singleStepTexts = [
   '正在读取配置...',
@@ -301,6 +308,7 @@ async function analyzeIssue(issue: Issue) {
   singleDialogVisible.value = true;
   singleLoading.value = true;
   singleResult.value = null;
+  usedModel.value = await getSelectedModelName();
   singleStep.value = 1;
   singleLoadingText.value = singleStepTexts[0];
   singleElapsed.value = 0;
@@ -346,6 +354,7 @@ async function analyzeIssue(issue: Issue) {
     singleLoadingText.value = singleStepTexts[4];
 
     if (res.success && res.data) {
+      usedModel.value = extractUsedModel(res.data);
       singleResult.value = res.data.content;
     } else if (singleCancelRequested) {
       // 取消不等于失败：静默复位，不弹"分析失败"
@@ -407,6 +416,7 @@ async function batchAnalyzeIssues(issues: Issue[]) {
 
 
   batchLoading.value = true;
+  usedModel.value = await getSelectedModelName();
   batchProgress.value = { visible: true, percent: 0, message: '准备中...', stage: 'init', current: 0, total: issues.length };
   batchMinimized.value = false;
   batchElapsedTime.value = 0;
@@ -452,7 +462,7 @@ async function batchAnalyzeIssues(issues: Issue[]) {
     };
 
     const res = await window.api.ai.batchAnalyzeIssues(params);
-
+    if (res.success && res.data) usedModel.value = extractUsedModel(res.data);
 
     if (res.success && res.data?.canceled) {
       // 用户中途中止：已完成的部分照常应用，未完成的保持原样

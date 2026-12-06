@@ -62,6 +62,7 @@ const ALLOWED_STALE_VERSIONS = new Set([
   '2.5.8',
   '2.5.9',
   '2.5.10',
+  '2.5.11',
 ]);
 
 /**
