@@ -558,9 +558,30 @@
             :class="{
               'is-error': aiIdentifyProgress.stage === 'error',
               'is-done': aiIdentifyProgress.stage === 'done',
+              'is-waiting': aiIdentifyProgress.stage === 'sending',
             }"
           >
             <div class="ai-identify-progress-fill" :style="{ width: aiIdentifyProgress.percent + '%' }"></div>
+          </div>
+          <!-- 阶段步骤条：单批/纯描述场景也能看清处于哪一步，避免只有一个进度条 -->
+          <div class="ai-identify-stage-list">
+            <div
+              v-for="(s, i) in ASSET_IDENTIFY_STAGES"
+              :key="s.key"
+              class="ai-identify-stage-item"
+              :class="{
+                done: aiIdentifyProgress.stage === 'done' || (assetIdentifyStageIndex >= 0 && i < assetIdentifyStageIndex),
+                processing: aiIdentifyProgress.stage !== 'done' && aiIdentifyProgress.stage !== 'error' && i === assetIdentifyStageIndex,
+                pending: aiIdentifyProgress.stage !== 'done' && (aiIdentifyProgress.stage === 'error' || i > assetIdentifyStageIndex),
+              }"
+            >
+              <span class="ai-identify-stage-node">
+                <svg v-if="aiIdentifyProgress.stage === 'done' || (assetIdentifyStageIndex >= 0 && i < assetIdentifyStageIndex)" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
+                <svg v-else-if="i === assetIdentifyStageIndex && aiIdentifyProgress.stage !== 'error'" class="ai-identify-stage-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10"/></svg>
+                <span v-else class="ai-identify-stage-dot"></span>
+              </span>
+              <span class="ai-identify-stage-label">{{ s.label }}</span>
+            </div>
           </div>
           <!-- 批次概览 -->
           <div v-if="aiIdentifyProgress.totalBatches > 0" class="ai-identify-meta">
@@ -570,9 +591,13 @@
                 {{ Math.min(aiIdentifyProgress.currentBatch || 1, aiIdentifyProgress.totalBatches) }} / {{ aiIdentifyProgress.totalBatches }}
               </span>
             </span>
+            <span class="ai-identify-meta-item">
+              <span class="ai-identify-meta-label">已识别</span>
+              <span class="ai-identify-meta-value">{{ aiIdentifyProgress.identifiedCount }} 个资产</span>
+            </span>
           </div>
-          <!-- 逐批清单：done=已完成 / processing=进行中 / pending=待处理 -->
-          <div v-if="aiIdentifyProgress.totalBatches > 1" class="ai-identify-batch-list">
+          <!-- 逐批清单：done=已完成 / processing=进行中 / pending=待处理；单批也展示，便于确认进度 -->
+          <div v-if="aiIdentifyProgress.totalBatches > 0" class="ai-identify-batch-list">
             <div
               v-for="b in aiIdentifyProgress.totalBatches"
               :key="b"
@@ -590,6 +615,14 @@
               </span>
               <span class="ai-identify-batch-name">第 {{ b }} 批</span>
               <span class="ai-identify-batch-label">{{ aiIdentifyProgress.batchLabels?.[b - 1] || '' }}</span>
+              <span
+                v-if="aiIdentifyProgress.stage === 'done' || b < aiIdentifyProgress.currentBatch"
+                class="ai-identify-batch-count"
+              >{{ aiIdentifyProgress.batchAssetCounts?.[b - 1] || 0 }} 个</span>
+              <span
+                v-else-if="aiIdentifyProgress.stage === 'error' && b === aiIdentifyProgress.currentBatch"
+                class="ai-identify-batch-count is-fail"
+              >中断</span>
             </div>
           </div>
         </div>
@@ -884,7 +917,19 @@ const aiIdentifyProgress = ref({
   currentBatch: 0,
   totalBatches: 0,
   batchLabels: [] as string[],
+  batchAssetCounts: [] as number[],
+  identifiedCount: 0,
 });
+/** 资产识别阶段步骤条（与后端 sendProgress 的 stage 一一对应） */
+const ASSET_IDENTIFY_STAGES = [
+  { key: 'init', label: '准备识别' },
+  { key: 'planning', label: '规划批次' },
+  { key: 'extracting', label: '读取附件' },
+  { key: 'sending', label: 'AI 识别中' },
+  { key: 'done', label: '识别完成' },
+];
+/** 已到达的最大阶段索引：多批循环时 extracting/sending 会重复，步骤条只前进不回退 */
+const assetIdentifyStageIndex = ref(0);
 let unsubscribeAssetIdentifyProgress: (() => void) | null = null;
 const aiIdentifyDescription = ref('');
 const aiIdentifyResults = ref<any[]>([]);
@@ -1696,8 +1741,9 @@ async function handleAiIdentify() {
   aiIdentifyLoading.value = true;
   aiIdentifyProgress.value = {
     visible: true, percent: 2, message: '正在准备识别...', stage: 'init',
-    currentBatch: 0, totalBatches: 0, batchLabels: [],
+    currentBatch: 0, totalBatches: 0, batchLabels: [], batchAssetCounts: [], identifiedCount: 0,
   };
+  assetIdentifyStageIndex.value = 0;
   // 订阅识别进度；finally 中退订，避免重复识别叠加监听器
   if (unsubscribeAssetIdentifyProgress) unsubscribeAssetIdentifyProgress();
   unsubscribeAssetIdentifyProgress = window.api.ai.onAssetIdentifyProgress((data) => {
@@ -1709,7 +1755,12 @@ async function handleAiIdentify() {
       currentBatch: typeof data.currentBatch === 'number' ? data.currentBatch : aiIdentifyProgress.value.currentBatch,
       totalBatches: typeof data.totalBatches === 'number' ? data.totalBatches : aiIdentifyProgress.value.totalBatches,
       batchLabels: data.batchLabels || aiIdentifyProgress.value.batchLabels,
+      batchAssetCounts: data.batchAssetCounts || aiIdentifyProgress.value.batchAssetCounts,
+      identifiedCount: typeof data.identifiedCount === 'number' ? data.identifiedCount : aiIdentifyProgress.value.identifiedCount,
     };
+    // 多批阶段会重复出现，取已到达的最大索引，步骤条只前进
+    const reached = ASSET_IDENTIFY_STAGES.findIndex(s => s.key === data.stage);
+    if (reached > assetIdentifyStageIndex.value) assetIdentifyStageIndex.value = reached;
   });
   try {
     const imagePaths = aiIdentifyAttachments.value.filter(a => a.type === 'image').map(a => a.path);
@@ -3198,6 +3249,13 @@ onUnmounted(() => {
     overflow: hidden;
     &.is-done .ai-identify-progress-fill { background: linear-gradient(90deg, #16a34a 0%, #22c55e 100%); }
     &.is-error .ai-identify-progress-fill { background: linear-gradient(90deg, #dc2626 0%, #ef4444 100%); }
+    // AI 等待期进度冻结时的活动态：斜纹流动，避免误认为卡死
+    &.is-waiting .ai-identify-progress-fill {
+      background-color: #1B5FD9;
+      background-image: linear-gradient(45deg, rgba(255,255,255,0.2) 25%, transparent 25%, transparent 50%, rgba(255,255,255,0.2) 50%, rgba(255,255,255,0.2) 75%, transparent 75%, transparent);
+      background-size: 20px 20px;
+      animation: ai-identify-stripe 0.8s linear infinite;
+    }
   }
   .ai-identify-progress-fill {
     height: 100%;
@@ -3205,6 +3263,37 @@ onUnmounted(() => {
     border-radius: 999px;
     transition: width 0.25s ease;
   }
+  // 阶段步骤条
+  .ai-identify-stage-list { display: flex; margin-top: 12px; }
+  .ai-identify-stage-item {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    position: relative; text-align: center;
+    &::before {
+      content: ''; position: absolute; top: 10px; left: -50%; width: 100%; height: 2px;
+      background: var(--el-border-color, #dcdfe6); z-index: 0;
+    }
+    &:first-child::before { display: none; }
+    &.done::before, &.processing::before { background: #3B82F6; }
+    .ai-identify-stage-node {
+      position: relative; z-index: 1; width: 22px; height: 22px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+      border: 2px solid var(--el-border-color, #dcdfe6); background: var(--color-bg-base); color: #fff;
+    }
+    .ai-identify-stage-label {
+      position: relative; z-index: 1; font-size: 11px; line-height: 1.3;
+      color: var(--color-text-tertiary, #9CA3AF); padding: 0 2px;
+    }
+    &.done {
+      .ai-identify-stage-node { border-color: #3B82F6; background: #3B82F6; }
+      .ai-identify-stage-label { color: #3B82F6; }
+    }
+    &.processing {
+      .ai-identify-stage-node { border-color: #3B82F6; background: #3B82F6; }
+      .ai-identify-stage-label { color: var(--color-text-primary, #1f2937); font-weight: 500; }
+    }
+    &.pending .ai-identify-stage-node { .ai-identify-stage-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--el-border-color, #dcdfe6); } }
+  }
+  .ai-identify-stage-spin { animation: ai-identify-spin 1s linear infinite; }
   // 批次概览
   .ai-identify-meta {
     display: flex;
@@ -3254,11 +3343,16 @@ onUnmounted(() => {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .ai-identify-batch-count {
+      flex-shrink: 0; font-size: 11px; opacity: 0.85;
+      &.is-fail { color: #dc2626; opacity: 1; }
+    }
   }
   .ai-identify-spin { animation: ai-identify-spin 1s linear infinite; }
 }
 
 @keyframes ai-identify-spin { to { transform: rotate(360deg); } }
+@keyframes ai-identify-stripe { from { background-position: 0 0; } to { background-position: 20px 0; } }
 
 .ai-missing-body {
   min-height: 120px;
