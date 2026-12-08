@@ -171,77 +171,77 @@
         -->
         <el-table-column v-if="nameColumn" :label="nameColumn.label" :min-width="nameColumn.minWidth">
           <template #default="{ row }">
-            <el-input v-model="row.name" :placeholder="nameColumn.label" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.name" data-field="name" :placeholder="nameColumn.label" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <!-- 虚拟设备（仅设备类资产区分虚拟/物理） -->
         <el-table-column v-if="isDeviceCategory" label="虚拟设备" width="80" align="center">
           <template #default="{ row }">
-            <el-checkbox v-model="row.isVirtual" @change="markModified(row, true)" />
+            <el-checkbox v-model="row.isVirtual" data-field="isVirtual" @change="markModified(row, true)" />
           </template>
         </el-table-column>
         <el-table-column v-if="osColumn" :label="osColumn.label" :min-width="osColumn.minWidth">
           <template #default="{ row }">
-            <el-input v-model="row.os" :placeholder="osColumn.label" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.os" data-field="os" :placeholder="osColumn.label" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="versionColumn" :label="versionColumn.label" :min-width="versionColumn.minWidth">
           <template #default="{ row }">
-            <el-input v-model="row.version" :placeholder="versionColumn.label" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.version" data-field="version" :placeholder="versionColumn.label" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="dbSystemColumn" :label="dbSystemColumn.label" :min-width="dbSystemColumn.minWidth">
           <template #default="{ row }">
-            <el-input v-model="row.dbSystem" :placeholder="dbSystemColumn.placeholder" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.dbSystem" data-field="dbSystem" :placeholder="dbSystemColumn.placeholder" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="middlewareColumn" :label="middlewareColumn.label" :min-width="middlewareColumn.minWidth">
           <template #default="{ row }">
-            <el-input v-model="row.middleware" :placeholder="middlewareColumn.placeholder" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.middleware" data-field="middleware" :placeholder="middlewareColumn.placeholder" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="usageColumn" :label="usageColumn.label" :min-width="usageColumn.minWidth">
           <template #default="{ row }">
-            <el-input v-model="row.deviceUsage" :placeholder="usageColumn.placeholder" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.deviceUsage" data-field="deviceUsage" :placeholder="usageColumn.placeholder" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <!-- 备注 -->
         <el-table-column v-if="currentCategory !== 'data_resource' && currentCategory !== 'management_platform' && currentCategory !== 'crypto_product' && currentCategory !== 'security_personnel' && currentCategory !== 'other_asset'" label="备注" min-width="120">
           <template #default="{ row }">
-            <el-input v-model="row.description" placeholder="备注" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.description" data-field="description" placeholder="备注" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <!-- 数量 -->
         <el-table-column v-if="currentCategory !== 'machine_room' && currentCategory !== 'network_boundary' && currentCategory !== 'business_app' && currentCategory !== 'data_resource' && currentCategory !== 'management_platform' && currentCategory !== 'sys_doc' && currentCategory !== 'other_asset' && currentCategory !== 'crypto_product' && currentCategory !== 'security_personnel'" label="数量" width="70" align="center">
           <template #default="{ row }">
-            <el-input-number v-model="row.quantity" :min="1" :max="999" size="small" controls-position="right" style="width: 68px" @change="markModified(row, true)" />
+            <el-input-number v-model="row.quantity" data-field="quantity" :min="1" :max="999" size="small" controls-position="right" style="width: 68px" @change="markModified(row, true)" />
           </template>
         </el-table-column>
         <!-- IP地址 -->
         <el-table-column v-if="currentCategory !== 'machine_room' && currentCategory !== 'network_boundary' && currentCategory !== 'sys_doc' && currentCategory !== 'business_app' && currentCategory !== 'data_resource' && currentCategory !== 'crypto_product' && currentCategory !== 'security_personnel'" label="IP地址" min-width="130">
           <template #default="{ row }">
-            <el-input v-model="row.ip" placeholder="IP地址" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.ip" data-field="ip" placeholder="IP地址" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <!-- 备注 (其他系统或设备专属，放IP地址后) -->
         <el-table-column v-if="currentCategory === 'other_asset'" label="备注" min-width="120">
           <template #default="{ row }">
-            <el-input v-model="row.description" placeholder="备注" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.description" data-field="description" placeholder="备注" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="currentCategory === 'security_personnel'" label="联系方式" min-width="140">
           <template #default="{ row }">
-            <el-input v-model="row.ip" placeholder="联系方式" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.ip" data-field="ip" placeholder="联系方式" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="currentCategory === 'security_personnel'" label="所属单位" min-width="160">
           <template #default="{ row }">
-            <el-input v-model="row.os" placeholder="所属单位" size="small" class="cell-input" @input="markModified(row)" />
+            <el-input v-model="row.os" data-field="os" placeholder="所属单位" size="small" class="cell-input" @input="markModified(row)" />
           </template>
         </el-table-column>
         <el-table-column v-if="currentCategory !== 'sys_doc' && currentCategory !== 'security_personnel'" label="重要程度" width="100" align="center">
           <template #default="{ row }">
-            <el-select v-model="row.importance" size="small" style="width: 100%" @change="markModified(row, true)">
+            <el-select v-model="row.importance" data-field="importance" size="small" style="width: 100%" @change="markModified(row, true)">
               <el-option label="关键" value="high" />
               <el-option label="重要" value="medium" />
               <el-option label="一般" value="low" />
@@ -250,7 +250,7 @@
         </el-table-column>
         <el-table-column label="测评对象" width="80" align="center">
           <template #default="{ row }">
-            <el-switch v-model="row.isAssessmentTarget" size="small" :active-value="true" :inactive-value="false" @change="markModified(row, true)" />
+            <el-switch v-model="row.isAssessmentTarget" data-field="isAssessmentTarget" size="small" :active-value="true" :inactive-value="false" @change="markModified(row, true)" />
             <span style="font-size:12px; color:#4B5563; margin-left:4px;">是</span>
           </template>
         </el-table-column>
@@ -644,7 +644,7 @@
         <div class="ai-id-header">
           <span class="ai-id-count">共识别 {{ aiIdentifyResults.length }} 个资产，请勾选需要导入的资产（可在导入前修改分类与名称）</span>
           <span class="ai-used-model-inline">实际使用：{{ aiIdentifyModel || '-' }}</span>
-          <el-button text type="primary" @click="aiIdentifyResults = []">重新识别</el-button>
+          <el-button text type="primary" @click="resetAiIdentify">重新识别</el-button>
         </div>
         <div class="ai-id-list">
           <div v-for="(item, idx) in aiIdentifyResults" :key="idx" class="ai-id-item" :class="{ checked: item.selected, expanded: item.expanded }">
@@ -761,7 +761,7 @@ import type { Asset, AssetCategory, AssetListResult } from '@shared/types';
 import { ASSET_CATEGORIES } from '@shared/asset-categories';
 import { parseTopologyDomainsText, serializeTopologyDoc } from '@shared/topology-domain-text';
 import { useAssetAutoSave } from './composables/useAssetAutoSave';
-import { normalizeIdentifiedAsset } from './utils/asset-field-normalize';
+import { normalizeIdentifiedAsset, linkHostedComponents } from './utils/asset-field-normalize';
 import PageHint from '@/components/PageHint/index.vue';
 import { useProjectNav } from '@/composables/useProjectNav';
 import { extractUsedModel } from '@/utils/ai-used-model';
@@ -1143,7 +1143,8 @@ function resolveVariantColumn(
 }
 
 // 列顺序与 EDITABLE_COLUMNS 保持一致：name → isVirtual → os → version → dbSystem → middleware → deviceUsage。
-// 粘贴导入（handlePaste）按 EDITABLE_COLUMNS 的顺序往右铺开，两者错位会导致数据串列。
+// 粘贴导入优先按单元格 data-field 定位；列顺序仅作为未绑定 data-field 时的兜底推算依据，
+// 且推算需跳过表格开头的「选择」「序号」两列。
 const nameColumn = computed(() => resolveVariantColumn(NAME_COLUMN, NAME_COLUMN_FALLBACK, null, 'name'));
 const osColumn = computed(() => resolveVariantColumn(OS_COLUMN, OS_COLUMN_FALLBACK, OS_COLUMN_EXCLUDED, 'os'));
 const versionColumn = computed(() => resolveVariantColumn(VERSION_COLUMN, null, null, 'version'));
@@ -1664,10 +1665,36 @@ function handleCategoryChange(categoryId: string) {
 }
 
 // AI 资产识别
-function openAiIdentify() {
-  aiIdentifyDescription.value = '';
+/**
+ * 完整重置一次识别会话。
+ * 「重新识别」此前只清结果，描述与附件仍留在状态里，二次识别会把上一份文档一起提交给 AI。
+ * 这里把输入、附件、进度、计时器、监听器与文件输入框一次性复位；工具栏打开走同一路径。
+ */
+function resetAiIdentify() {
   aiIdentifyResults.value = [];
+  aiIdentifyDescription.value = '';
   aiIdentifyAttachments.value = [];
+  aiIdentifyAttachmentsLoading.value = false;
+  aiIdentifyModel.value = '';
+  aiIdentifyProgress.value = {
+    visible: false, percent: 0, message: '', stage: '',
+    currentBatch: 0, totalBatches: 0, batchLabels: [], batchAssetCounts: [],
+    identifiedCount: 0, awaitingAi: false,
+  };
+  assetIdentifyStageIndex.value = 0;
+  stopAiIdentifyWaitTimer();
+  aiIdentifyWaitSeconds.value = 0;
+  if (unsubscribeAssetIdentifyProgress) {
+    unsubscribeAssetIdentifyProgress();
+    unsubscribeAssetIdentifyProgress = null;
+  }
+  // type=file 的 value 必须显式清空，否则再次选择同一文件时 change 事件不触发
+  if (aiIdentifyImageInput.value) aiIdentifyImageInput.value.value = '';
+  if (aiIdentifyDocInput.value) aiIdentifyDocInput.value.value = '';
+}
+
+function openAiIdentify() {
+  resetAiIdentify();
   aiIdentifyVisible.value = true;
 }
 
@@ -1847,7 +1874,15 @@ async function handleAiIdentify() {
       }
       // 识别结果按表格列语义纠正字段（如 sys_doc 的主要内容从 description 搬到 os），
       // 让预览与导入后的数据一致，不会"识别时看着对、导入后跑到备注列"。
-      aiIdentifyResults.value = (res.data.assets || []).map(a => ({ ...normalizeIdentifiedAsset(a), selected: true }));
+      const normalizedAssets = (res.data.assets || []).map(a => normalizeIdentifiedAsset(a));
+      // 兜底联动：独立数据库/中间件资产的 os 指向某台服务器时，补进该服务器行的空字段。
+      // 只填空、不覆盖、不删来源资产；预览里可直接看到并修改。
+      const linked = linkHostedComponents(normalizedAssets);
+      aiIdentifyResults.value = linked.assets.map(a => ({ ...a, selected: true }));
+      const linkedCount = linked.dbLinked + linked.middlewareLinked;
+      if (linkedCount > 0) {
+        ElMessage.info(`已补齐 ${linked.dbLinked} 处数据库、${linked.middlewareLinked} 处中间件字段（仅填服务器行原本为空的字段）`);
+      }
       if (aiIdentifyResults.value.length === 0) ElMessage.info('AI 未识别出资产，请补充系统描述细节或附件');
     } else {
       ElMessage.error(res.error?.message || 'AI 资产识别失败');
@@ -2217,36 +2252,39 @@ function openEditDialog(row: Asset) {
 function handleTablePaste(event: ClipboardEvent) {
   const target = event.target as HTMLElement;
   if (!target) return;
-  
+
   const inputEl = target.closest('input') || target.closest('textarea');
   if (!inputEl) return;
-  
-  const td = inputEl.closest('td') as HTMLTableCellElement;
-  const tr = inputEl.closest('tr') as HTMLTableRowElement;
-  if (!td || !tr) return;
-  
-  const colIndex = Array.from(tr.cells).indexOf(td);
-  const table = tr.closest('table');
-  if (!table) return;
-  
-  let rowIndex = -1;
-  const tbody = table.querySelector('tbody');
-  if (tbody) {
-    rowIndex = Array.from(tbody.rows).indexOf(tr);
+
+  const tr = inputEl.closest('tr') as HTMLTableRowElement | null;
+  const table = tr?.closest('table');
+  if (!tr || !table) return;
+
+  // 字段来源优先级：单元格显式绑定的 data-field > 列位置推算。
+  // 旧实现用 colIndex - 1 推算，漏算了表格开头的「选择」「序号」两个 <td>，
+  // 导致整列粘贴整体右移一位（点「名称」却贴进 isVirtual）。
+  // 改为读 data-field 后，增删列或调整列顺序都不会再串列。
+  const fieldHost = inputEl.closest('[data-field]') as HTMLElement | null;
+  let field = fieldHost?.dataset.field || '';
+  if (!field) {
+    const td = inputEl.closest('td') as HTMLTableCellElement | null;
+    if (!td) return;
+    const editableCols = getEditableColumns();
+    const fieldIndex = Array.from(tr.cells).indexOf(td) - 2;
+    if (fieldIndex < 0 || fieldIndex >= editableCols.length) return;
+    field = editableCols[fieldIndex];
   }
-  
-  if (rowIndex < 0 || colIndex < 0) return;
-  if (rowIndex >= assetList.value.length) return;
-  
-  const editableCols = getEditableColumns();
-  const fieldIndex = colIndex - 1;
-  
-  if (fieldIndex < 0 || fieldIndex >= editableCols.length) return;
-  
-  const field = editableCols[fieldIndex];
-  const row = assetList.value[rowIndex];
-  
-  handlePaste(event, row, field);
+  // 防止将来新增列时误绑到不在可编辑集合中的字段
+  if (!getEditableColumns().includes(field)) return;
+
+  const tbody = table.querySelector('tbody');
+  const rowIndex = tbody ? Array.from(tbody.rows).indexOf(tr) : -1;
+  if (rowIndex < 0 || rowIndex >= visibleAssets.value.length) return;
+
+  // visibleAssets 是 assetList 的过滤视图，元素为同一对象引用。
+  // 传视图行给 handlePaste，由后者按 id 回查 assetList 真实下标，
+  // 避免筛选/搜索态下用视图行号误取 assetList 的行。
+  handlePaste(event, visibleAssets.value[rowIndex], field);
 }
 
 let pasteHandler: ((e: Event) => void) | null = null;

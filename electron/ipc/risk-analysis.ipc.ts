@@ -14,6 +14,9 @@ import type {
 import { wrap } from '../utils/ipc-wrapper';
 import { getRowMaxHeight, styleCell } from '../utils/excel-helper';
 import { formatLocalDate } from '../../shared/date-utils';
+import { buildAssetSheetGroups } from '../utils/excel-sheet-groups';
+import { FALLBACK_DOMAIN_LABELS, getSecurityDomainName, type DomainMeta } from '../../shared/domain-labels';
+import { riskDescriptionCell } from '../../shared/risk-export';
 
 /**
  * 风险分析后端（问题清单式）。
@@ -40,7 +43,7 @@ function textOf(value: unknown): string {
 }
 
 /** 把 issues 行 + 资产名映射成前端使用的视图行 */
-function toRow(issue: any, assetName?: string): IssueRiskAnalysis {
+function toRow(issue: any, assetName?: string, assetId?: string): IssueRiskAnalysis {
   return {
     issueId: issue.id,
     projectId: issue.projectId,
@@ -49,6 +52,7 @@ function toRow(issue: any, assetName?: string): IssueRiskAnalysis {
     securityDomain: issue.securityDomain || '',
     controlPoint: issue.controlPoint || '',
     controlName: issue.controlName || '',
+    assetId: assetId || undefined,
     assetName: assetName || '',
     riskLevel: normalizeLevel(issue.riskLevel),
     status: issue.status || 'pending',
@@ -68,7 +72,7 @@ async function loadRows(projectId: string): Promise<IssueRiskAnalysis[]> {
     const assets = await db.select().from(schema.assets).where(inArray(schema.assets.id, assetIds));
     assets.forEach((a: any) => { assetMap[a.id] = a.name || ''; });
   }
-  const rows = issues.map((i: any) => toRow(i, i.assetId ? assetMap[i.assetId] : undefined));
+  const rows = issues.map((i: any) => toRow(i, i.assetId ? assetMap[i.assetId] : undefined, i.assetId || undefined));
   // 待分析排前面；已分析的按分析时间倒序，便于从最近复核往下看
   rows.sort((a, b) => {
     const aDone = a.analyzedAt ? 1 : 0;
@@ -137,7 +141,7 @@ export function registerRiskAnalysisHandlers(): void {
     }).where(eq(schema.issues.id, issueId));
 
     const [updated] = await db.select().from(schema.issues).where(eq(schema.issues.id, issueId)).limit(1);
-    return toRow(updated);
+    return toRow(updated, undefined, updated?.assetId || undefined);
   }, { moduleName: 'riskAnalysis' }));
 
   ipcMain.handle('riskAnalysis:clear', wrap(async (_event, payload: { issueId: string; projectId: string }) => {
@@ -195,11 +199,42 @@ export function registerRiskAnalysisHandlers(): void {
       requirementByIssue[i.id] = (i.itemId && requirementMap[i.itemId]) || '';
     });
 
+    // 安全域名称：优先取项目标准库的 domainsMeta 覆盖，未自定义时回落国标十域兜底映射，
+    // 与问题页/前端风险分析页/重大风险导出的展示口径一致，避免导出显示英文 ID。
+    const domainOverrides: Record<string, DomainMeta> = {};
+    const domainOrder: string[] = [];
+    if (project?.standardId) {
+      const std = await db.query.standards.findFirst({ where: eq(schema.standards.id, project.standardId) });
+      if (std?.domainsMeta) {
+        try {
+          const parsed = JSON.parse(std.domainsMeta);
+          if (Array.isArray(parsed)) {
+            for (const d of parsed) {
+              if (d?.id) domainOrder.push(d.id);
+              if (d?.id && d?.name) domainOverrides[d.id] = d;
+            }
+          }
+        } catch { /* domainsMeta 损坏时忽略，走兜底映射 */ }
+      }
+    }
+    if (domainOrder.length === 0) domainOrder.push(...Object.keys(FALLBACK_DOMAIN_LABELS));
+
+    // 与整改建议/重大风险/评估记录导出同口径：按「安全域_资产」分 sheet；无测评对象的历史问题单独成表
+    const groups = buildAssetSheetGroups(rows, {
+      domainOrder,
+      domainName: domain => getSecurityDomainName(domain, domainOverrides),
+    });
+    // 空数据时保留原单表表头，避免导出零 sheet 工作簿（ExcelJS 会直接报错）
+    const sheetTargets: Array<{ sheetName: string; rows: typeof rows }> = groups.length > 0
+      ? groups.map(g => ({ sheetName: g.sheetName, rows: g.rows }))
+      : [{ sheetName: '风险分析', rows: [] }];
+
     const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet('风险分析');
     const columns = [
       { header: '序号', key: 'index', width: 7 },
-      { header: '问题描述', key: 'issueTitle', width: 34 },
+      // 列 key 为 issueDescription：显示问题描述正文（与页面第 238 行、整改建议/重大风险导出同口径）；
+      // 历史数据描述为空时回落标题，避免出现整列空白。
+      { header: '问题描述', key: 'issueDescription', width: 34 },
       { header: '安全域', key: 'securityDomain', width: 18 },
       { header: '测评对象', key: 'assetName', width: 18 },
       { header: '控制点', key: 'controlPoint', width: 16 },
@@ -207,34 +242,38 @@ export function registerRiskAnalysisHandlers(): void {
       { header: '初判等级', key: 'riskLevel', width: 12 },
       { header: '问题分析', key: 'result', width: 52 },
     ];
-    worksheet.columns = columns as ExcelJS.Column[];
-    const headerRow = worksheet.getRow(1);
-    headerRow.eachCell(cell => {
-      styleCell(cell, { bold: true, fontSize: 12, fontColor: 'FFFFFFFF', bgColor: 'FF409EFF', alignH: 'center', alignV: 'middle', border: 'medium' });
-    });
-    headerRow.height = 28;
-
-    rows.forEach((r, index) => {
-      const row = worksheet.addRow({
-        index: index + 1,
-        issueTitle: r.issueTitle,
-        securityDomain: r.securityDomain,
-        assetName: r.assetName || '-',
-        controlPoint: r.controlPoint,
-        controlName: requirementByIssue[r.issueId] || r.controlName,
-        riskLevel: `${LEVEL_LABEL[r.riskLevel]}风险`,
-        result: r.result || '',
+    for (const target of sheetTargets) {
+      const worksheet = workbook.addWorksheet(target.sheetName);
+      worksheet.columns = columns as ExcelJS.Column[];
+      const headerRow = worksheet.getRow(1);
+      headerRow.eachCell(cell => {
+        styleCell(cell, { bold: true, fontSize: 12, fontColor: 'FFFFFFFF', bgColor: 'FF409EFF', alignH: 'center', alignV: 'middle', border: 'medium' });
       });
-      row.height = getRowMaxHeight(row, columns.map((_, i) => i + 1), worksheet);
-      row.eachCell((cell, colNumber) => {
-        styleCell(cell, {
-          bgColor: index % 2 === 1 ? 'FFF7F9FC' : undefined,
-          alignH: [1, 7].includes(colNumber) ? 'center' : 'left',
-          alignV: 'middle',
-          border: 'thin',
+      headerRow.height = 28;
+
+      // 序号在每张 sheet 内从 1 重新开始，与整改建议/重大风险导出一致
+      target.rows.forEach((r, index) => {
+        const row = worksheet.addRow({
+          index: index + 1,
+          issueDescription: riskDescriptionCell(r),
+          securityDomain: getSecurityDomainName(r.securityDomain, domainOverrides),
+          assetName: r.assetName || '-',
+          controlPoint: r.controlPoint,
+          controlName: requirementByIssue[r.issueId] || r.controlName,
+          riskLevel: `${LEVEL_LABEL[r.riskLevel]}风险`,
+          result: r.result || '',
+        });
+        row.height = getRowMaxHeight(row, columns.map((_, i) => i + 1), worksheet);
+        row.eachCell((cell, colNumber) => {
+          styleCell(cell, {
+            bgColor: index % 2 === 1 ? 'FFF7F9FC' : undefined,
+            alignH: [1, 7].includes(colNumber) ? 'center' : 'left',
+            alignV: 'middle',
+            border: 'thin',
+          });
         });
       });
-    });
+    }
 
     const result = await dialog.showSaveDialog({
       defaultPath: `${projectName}_风险分析_${formatLocalDate().replace(/-/g, '')}.xlsx`,

@@ -37,7 +37,7 @@
           <el-option
             v-for="c in conversations"
             :key="c.id"
-            :label="c.title"
+            :label="conversationProjectLabel(c)"
             :value="c.id"
           />
         </el-select>
@@ -1961,6 +1961,13 @@ async function loadConversations() {
   }
 }
 
+/** 会话下拉展示所属项目：历史列表仍保留全部会话，但能看到它属于哪个项目，避免误带入其它项目上下文 */
+function conversationProjectLabel(c: ConversationMeta): string {
+  const p = projectList.value.find(item => item.id === c.projectId);
+  const owner = p ? p.name : (c.projectId ? '其他项目' : '全局');
+  return `${c.title} · ${owner}`;
+}
+
 /** 打开某会话：加载其消息到界面（id 转 number 供现有渲染 key 使用） */
 async function openConversation(id: string) {
   if (!id || !window.api?.aiConversation) return;
@@ -2240,17 +2247,29 @@ function stopHealthCheck() {
   }
 }
 
+// 切换项目时，若当前会话属于其它项目，明确提示上下文风险。
+// 不自动切断会话：用户可能确实想跨项目查阅历史，强制切换反而破坏既有操作。
+watch(selectedProjectId, (next, prev) => {
+  if (!prev || next === prev || loading.value) return;
+  const active = conversations.value.find(c => c.id === activeConversationId.value);
+  if (active && active.projectId !== next) {
+    ElMessage.warning('当前会话属于其他项目，继续对话会携带该项目的历史上下文，建议新建会话');
+  }
+});
+
 onMounted(async () => {
   chatChunkCleanup = window.api?.ai?.onChatChunk?.((chunk) => {
     if (!activeStreamId.value || chunk.requestId !== activeStreamId.value) return;
     if (chunk.type === 'delta' && chunk.text) queueStreamText(chunk.text);
   }) || null;
   await loadSettings();
-  loadProjects();
-  // 恢复历史：进入页面自动载入最近更新的会话（用户已确认隐私模式也保存正文）
+  // 必须先确定当前项目，再决定恢复哪个会话；否则项目下拉默认取第一个项目，
+  // 而会话恢复了最近更新的（可能是另一个项目的），旧项目上下文会被带进本次对话。
+  await loadProjects();
   await loadConversations();
   if (conversations.value.length > 0) {
-    await openConversation(conversations.value[0].id);
+    const matched = conversations.value.find(c => c.projectId === selectedProjectId.value);
+    if (matched) await openConversation(matched.id);
   }
 });
 
