@@ -49,6 +49,7 @@ import {
   validateTemplate,
   withMandatoryRecordRules,
   withMandatoryIssueDescRules,
+  withMandatoryAssetIdentifyRules,
 } from '../services/ai-prompt.service';
 import { ASSET_CATEGORIES, normalizeAssetQuantity } from '../../shared/asset-categories';
 import { SseDeltaParser } from '../../shared/ai-stream';
@@ -4455,7 +4456,7 @@ export function registerAIHandlers(): void {
         : [];
       const d = (t: string) => (privacyMode ? desensitizeText(String(t || ''), extraWords) : String(t || ''));
 
-      const identifyTemplate = await getPromptTemplate('asset_identify');
+      const identifyTemplate = withMandatoryAssetIdentifyRules(await getPromptTemplate('asset_identify'));
 
       // ============ 分批识别：图片每批 5 张、文档每批 2 份 ============
       // 现场核查按测评项分批，资产识别按附件分批。图片、文档各自切批后合并为统一批次序列：

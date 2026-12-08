@@ -377,6 +377,8 @@ export const systemSettings = sqliteTable('system_settings', {
   majorRiskSeedVersion: integer('major_risk_seed_version').notNull().default(0),
   /** 测评点知识库内置种子版本：0=未入驻，>0=已入驻对应版本；用户导入/清空后不回滚 */
   checkpointSeedVersion: integer('checkpoint_seed_version').notNull().default(0),
+  /** 等保大模型测评知识内置种子版本：0=未入驻，>0=已入驻对应版本；用户导入/清空后不回滚 */
+  dengbaoKnowledgeSeedVersion: integer('dengbao_knowledge_seed_version').notNull().default(0),
   updatedAt: text('updated_at').notNull(),
 });
 
