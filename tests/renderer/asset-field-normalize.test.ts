@@ -7,7 +7,7 @@
  * 这里守住：os 空而 description 有内容时搬到 os；os 已有内容时不误伤真实备注。
  */
 import { describe, it, expect } from 'vitest';
-import { normalizeIdentifiedAsset } from '../../src/views/system-composition/utils/asset-field-normalize';
+import { normalizeIdentifiedAsset, linkHostedComponents } from '../../src/views/system-composition/utils/asset-field-normalize';
 
 describe('normalizeIdentifiedAsset 字段语义纠正', () => {
   it('sys_doc：主要内容错填进 description → 搬到 os，备注清空', () => {
@@ -38,5 +38,74 @@ describe('normalizeIdentifiedAsset 字段语义纠正', () => {
     const a = { category: 'sys_doc', name: 'X', os: '', description: '主要内容' };
     normalizeIdentifiedAsset(a);
     expect(a.description).toBe('主要内容');
+  });
+});
+
+describe('linkHostedComponents 数据库/中间件字段补齐', () => {
+  const asset = (o: Record<string, unknown>) => Object.assign(
+    { category: 'other_asset', name: '', os: '', dbSystem: '', middleware: '' }, o
+  );
+
+  it('独立数据库与中间件资产的 os 精确指向服务器时，补进服务器空字段', () => {
+    const input = [
+      asset({ category: 'server_storage', name: 'A服务器', os: 'CentOS 7.9' }),
+      asset({ name: 'Oracle 11g 数据库', os: 'A服务器' }),
+      asset({ name: 'Nginx 1.24', os: 'A服务器' }),
+    ];
+    const r = linkHostedComponents(input);
+    const host = r.assets.find(a => a.name === 'A服务器')!;
+    expect(host.dbSystem).toBe('Oracle 11g 数据库');
+    expect(host.middleware).toBe('Nginx 1.24');
+    expect(r.dbLinked).toBe(1);
+    expect(r.middlewareLinked).toBe(1);
+  });
+
+  it('服务器行已有值时绝不覆盖', () => {
+    const r = linkHostedComponents([
+      asset({ category: 'server_storage', name: 'S', dbSystem: '已有数据库', middleware: '已有中间件' }),
+      asset({ name: 'Oracle 19c', os: 'S' }),
+      asset({ name: 'Tomcat 9', os: 'S' }),
+    ]);
+    expect(r.assets[0].dbSystem).toBe('已有数据库');
+    expect(r.assets[0].middleware).toBe('已有中间件');
+    expect(r.dbLinked).toBe(0);
+    expect(r.middlewareLinked).toBe(0);
+  });
+
+  it('不写入 crypto_product（同字段在密码产品里是证书编号/密码算法）', () => {
+    const r = linkHostedComponents([
+      asset({ category: 'crypto_product', name: '密码机' }),
+      asset({ name: 'MySQL 8.0', os: '密码机' }),
+    ]);
+    expect(r.assets[0].dbSystem).toBe('');
+    expect(r.dbLinked).toBe(0);
+  });
+
+  it('os 模糊匹配不生效，避免误填', () => {
+    const r = linkHostedComponents([
+      asset({ category: 'server_storage', name: 'A服务器' }),
+      asset({ name: 'Oracle 11g', os: 'A服务器-备机' }),
+    ]);
+    expect(r.assets[0].dbSystem).toBe('');
+  });
+
+  it('歧义词（Redis/MongoDB）不参与联动', () => {
+    const r = linkHostedComponents([
+      asset({ category: 'server_storage', name: 'S' }),
+      asset({ name: 'Redis 7.0', os: 'S' }),
+      asset({ name: 'MongoDB 6.0', os: 'S' }),
+    ]);
+    expect(r.assets[0].dbSystem).toBe('');
+    expect(r.assets[0].middleware).toBe('');
+  });
+
+  it('不修改入参，来源资产保持不变（纯函数）', () => {
+    const input = [
+      asset({ category: 'server_storage', name: 'S' }),
+      asset({ name: 'Oracle 11g', os: 'S' }),
+    ];
+    const snapshot = JSON.stringify(input);
+    linkHostedComponents(input);
+    expect(JSON.stringify(input)).toBe(snapshot);
   });
 });

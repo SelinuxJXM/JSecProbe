@@ -338,6 +338,8 @@ export interface IssueRiskAnalysis {
   securityDomain: string;
   controlPoint: string;
   controlName: string;
+  /** 资产 id：Excel 按资产分 sheet 时优先用它分组，避免同名资产串表 */
+  assetId?: string;
   assetName?: string;
   /** 问题清单里的原始风险等级（初判，仅用于展示与统计） */
   riskLevel: RiskLevel3;
