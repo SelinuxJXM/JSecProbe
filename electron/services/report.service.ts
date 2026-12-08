@@ -116,7 +116,7 @@ import {
   Packer,
   ImageRun,
 } from 'docx';
-import { getMainWindow } from '../main';
+import { getMainWindow } from '../main/window-ref';
 import { ASSET_CATEGORY_NAMES } from '../utils/excel-config';
 import { getPromptTemplate, renderTemplate } from './ai-prompt.service';
 import { computeAssessmentProgress } from './assessment-progress';

@@ -91,6 +91,26 @@ export function withMandatoryIssueDescRules(key: 'issue_desc' | 'batch_issue_des
   return `${text.trimEnd()}\n\n${ISSUE_DESC_RULES}`;
 }
 
+/**
+ * 数据库/中间件交叉填写纪律：用户最初反馈"数据库所在设备是 A 服务器，还得手动去服务器那再填一遍数据库名和版本"。
+ * 系统管理平台行的 os（所在设备名称）/version（版本）与服务器行的 dbSystem（数据库系统及版本）/middleware（中间件及版本）
+ * 是同一事实的两个视角，必须两处都填、保持一致；前端 linkHostedComponents 再做确定性兜底（补名称+版本）。
+ *
+ * 与记录纪律同样在调用时追加到生效模板：内置模板自带 marker 幂等，自定义模板不回退。
+ * 这样即使用户自定义过 asset_identify 模板，这条交叉填写规则也不会因内置模板升级而丢失。
+ */
+const ASSET_HOST_RULE_MARKER = '【数据库/中间件交叉填写规则（强制）】';
+
+const ASSET_HOST_RULES = `${ASSET_HOST_RULE_MARKER}
+- 数据库/中间件须在两处交叉填写、保持一致：若描述明确给出某数据库实例（Oracle/MySQL/SQL Server/PostgreSQL/达梦/人大金仓等）或中间件（Nginx/Tomcat/Apache/WebLogic 等）部署在哪台服务器上，且该服务器本身也在资产清单中，则①按 management_platform（系统管理平台）类别正常生成该数据库/中间件的资产行，name 填产品名、os 填所在设备名称（即宿主服务器名）、version 填版本号，不得省略这条资产行；②同时在宿主 server_storage 资产的 dbSystem 或 middleware 字段填入"名称+版本"（如"Oracle 11g"、"Nginx 1.24"）。两处指向同一事实，缺一都会导致用户手工补录；只有当无法确定宿主服务器时才不填服务器行的对应字段`;
+
+/** 把数据库/中间件交叉填写规则追加到当前生效模板：内置模板已自带时幂等，自定义模板不会丢失。 */
+export function withMandatoryAssetIdentifyRules(template: string): string {
+  const text = String(template || '');
+  if (!text || text.includes(ASSET_HOST_RULE_MARKER)) return text;
+  return `${text.trimEnd()}\n\n${ASSET_HOST_RULES}`;
+}
+
 interface PromptDefinition {
   key: PromptKey;
   name: string;
@@ -617,6 +637,7 @@ ${ISSUE_DESC_RULES}
 - isVirtual 表示是否为虚拟化设备（VMware 虚机、云主机、容器、超融合虚拟机等填 true，物理设备填 false，不确定时填 false）
 - dbSystem 仅在资产为数据库系统（分类 server_storage 且用途为数据库，或业务应用依赖的数据库实例）时填写具体数据库名称及版本（如 "Oracle 11g"、"MySQL 8.0"），其余填空字符串
 - middleware 仅在资产明确使用或承载中间件时填写具体中间件名称及版本（如 "Tomcat 9.0"、"Nginx 1.24"），其余填空字符串
+${ASSET_HOST_RULES}
 - 多个附件可能各对应一个资产分类（如按分类拆分的资产清单），应逐一提取后汇总，不得只处理第一个附件或遗漏任一分类
 - 最多识别 50 个资产；超出时按附件顺序完整保留，不得因总数而丢弃文档类资产
 

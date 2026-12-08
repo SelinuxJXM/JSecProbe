@@ -154,6 +154,7 @@ export async function initDatabase(): Promise<void> {
     await initCommandLibrary();
     await initMajorRiskCatalog();
     await initCheckpointSeeds();
+    await initDengbaoKnowledge();
 
     log.info('数据库初始化成功');
   } catch (error) {
@@ -1850,5 +1851,81 @@ async function initCheckpointSeeds(): Promise<void> {
     log.info(`测评点知识库入驻完成: 本次新增 ${missing.length} 条（种子共 ${seeds.length} 条）`);
   } catch (error) {
     log.error('测评点知识库入驻失败:', error);
+  }
+}
+
+/**
+ * 等保大模型测评知识入驻（随包 resources/knowledge）。
+ * 幂等策略与测评点种子一致：按 system_settings.dengbaoKnowledgeSeedVersion 判重；
+ * 文档按固定 id onConflictDoNothing，只补缺失项，不覆盖用户手改；
+ * 用户主动清空知识库不回滚版本，避免每次启动又把内置内容塞回去。
+ */
+async function initDengbaoKnowledge(): Promise<void> {
+  const dbInstance = getDb();
+  try {
+    const { getDengbaoKnowledgeSeed, DENGBAO_KNOWLEDGE_SEED_VERSION } =
+      await import('./seeds/dengbao-knowledge');
+    const [settings] = await dbInstance.select().from(schema.systemSettings).limit(1);
+    const current = Number(settings?.dengbaoKnowledgeSeedVersion ?? 0);
+    if (current >= DENGBAO_KNOWLEDGE_SEED_VERSION) {
+      log.info(`等保大模型知识已入驻(v${current})，跳过 seed 加载`);
+      return;
+    }
+
+    const seed = getDengbaoKnowledgeSeed();
+    if (seed.documents.length === 0) {
+      log.warn('等保大模型知识资源目录为空或不存在，跳过入驻（不推进版本，下次启动重试）');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const existingIds = new Set(
+      dbInstance.select({ id: schema.knowledgeDocuments.id })
+        .from(schema.knowledgeDocuments).all().map(r => r.id)
+    );
+    const missingDocs = seed.documents.filter(d => !existingIds.has(d.id));
+    const existingCategoryIds = new Set(
+      dbInstance.select({ id: schema.knowledgeCategories.id })
+        .from(schema.knowledgeCategories).all().map(r => r.id)
+    );
+    const missingCategories = seed.categories.filter(c => !existingCategoryIds.has(c.id));
+
+    dbInstance.transaction((tx) => {
+      if (missingCategories.length > 0) {
+        tx.insert(schema.knowledgeCategories).values(missingCategories.map(c => ({
+          ...c,
+          createdAt: now,
+          updatedAt: now,
+        }))).onConflictDoNothing().run();
+      }
+      for (let i = 0; i < missingDocs.length; i += 50) {
+        tx.insert(schema.knowledgeDocuments).values(missingDocs.slice(i, i + 50).map(d => ({
+          ...d,
+          uploadDate: now,
+          createdAt: now,
+          updatedAt: now,
+        }))).onConflictDoNothing().run();
+      }
+      if (settings?.id) {
+        tx.update(schema.systemSettings)
+          .set({ dengbaoKnowledgeSeedVersion: DENGBAO_KNOWLEDGE_SEED_VERSION, updatedAt: now })
+          .where(eq(schema.systemSettings.id, settings.id)).run();
+      }
+    });
+
+    // 同步分类上的文档计数
+    for (const c of seed.categories) {
+      const counted = dbInstance.select({ n: count() })
+        .from(schema.knowledgeDocuments)
+        .where(eq(schema.knowledgeDocuments.categoryId, c.id)).get();
+      const n = Number(counted?.n ?? 0);
+      dbInstance.update(schema.knowledgeCategories)
+        .set({ documentCount: n, updatedAt: now })
+        .where(eq(schema.knowledgeCategories.id, c.id)).run();
+    }
+
+    log.info(`等保大模型知识入驻完成: 分类 ${missingCategories.length} 个、文档 ${missingDocs.length} 篇（种子共 ${seed.documents.length} 篇）`);
+  } catch (error) {
+    log.error('等保大模型知识入驻失败:', error);
   }
 }

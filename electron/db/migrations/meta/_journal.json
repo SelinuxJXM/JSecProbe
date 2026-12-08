@@ -113,6 +113,13 @@
       "when": 1796448368895,
       "tag": "0015_checkpoint_seed_version",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "5",
+      "when": 1796730830109,
+      "tag": "0016_dengbao_knowledge_seed_version",
+      "breakpoints": true
     }
   ]
 }

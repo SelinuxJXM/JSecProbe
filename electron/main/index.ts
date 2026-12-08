@@ -7,6 +7,7 @@ import { registerIpcHandlers } from './ipc';
 import { terminateOCRWorker } from '../services/ocr.service';
 import { initDatabase, closeDb, walCheckpoint } from '../db';
 import { getDefaultBasePath } from './paths';
+import { setMainWindow } from './window-ref';
 import { AuthService } from '../services/auth.service';
 import { cleanupOperationLogs } from '../utils/operation-log';
 import { checkAndPerformAutoBackup } from '../services/backup.service';
@@ -168,6 +169,7 @@ function createWindow() {
   };
 
   mainWindow = new BrowserWindow(mainWindowOptions);
+  setMainWindow(mainWindow);
 
   // 关闭后台节流：窗口被遮挡或隐藏（最小化到托盘、被其它窗口覆盖）时，Chromium 默认会暂停
   // requestAnimationFrame 与定时器，导致路由过渡动画卡死、离场节点无法回收（表现为内容空白/残留）。
@@ -272,6 +274,7 @@ function createWindow() {
   mainWindow.on('closed', () => {
     logger.setTargetWindow(null);
     mainWindow = null;
+    setMainWindow(null);
     destroyTray();
   });
 
@@ -348,13 +351,8 @@ function cleanupWalCheckpoint(): void {
   }
 }
 
-function getMainWindow(): BrowserWindow | null {
-  return mainWindow;
-}
-
-export { getMainWindow };
-
-
+// 主窗口引用统一由 window-ref 提供（report.service 等模块从该叶子模块读取，
+// 不再反向 import 本入口文件，避免入口 → IPC → 服务 → 入口 的循环依赖）。
 
 // Single instance lock
 if (!app.requestSingleInstanceLock()) {

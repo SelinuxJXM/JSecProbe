@@ -28,10 +28,13 @@ export function normalizeIdentifiedAsset(a: any): any {
  * 背景：AI 有时把数据库、中间件识别成独立资产，并把「所在设备」写进该资产的 os，
  * 而服务器行的「数据库系统及版本」「中间件及版本」仍为空，用户只能手工再填一遍。
  *
- * 本函数只做一件事：当独立资产的 os 与某台 server_storage 的 name 完全一致时，
- * 把该资产名称补进服务器的空字段。约束：
+ * 本函数只做一件事：当资产（含 management_platform 系统管理平台）的 os 即"所在设备名称"
+ * 与某台 server_storage 的 name 完全一致时，把"资产名称+版本"补进服务器的空字段。
+ * 系统管理平台行的 os/version 与服务器行的 dbSystem/middleware 是同一事实的两个视角，
+ * 此处做交叉填写，使两处一致，用户不必再手工补一遍。约束：
  * - 只填 server_storage，绝不触碰 crypto_product（同字段在密码产品里是证书编号/密码算法）；
  * - 只填空字段，不覆盖 AI 或用户已填内容；
+ * - 名称已含版本时不重复拼接（如 name="Oracle 11g 数据库"且 version="11g"）；
  * - 不删除、不改写来源资产，用户可在预览里自行取舍；
  * - 不修改入参数组，返回新数组。
  *
@@ -67,12 +70,15 @@ export function linkHostedComponents(input: any[]): HostedComponentLinkResult {
     if (!host || host === a) continue;
     const name = String(a.name || '').trim();
     if (!name) continue;
+    const version = String(a.version || '').trim();
+    // "数据库系统及版本"/"中间件及版本"要带版本；名称已含版本时不重复拼接
+    const labeled = version && !name.includes(version) ? `${name} ${version}` : name;
     if (!String(host.dbSystem || '').trim() && DB_KEYWORD_RE.test(name)) {
-      host.dbSystem = name;
+      host.dbSystem = labeled;
       dbLinked += 1;
     }
     if (!String(host.middleware || '').trim() && MW_KEYWORD_RE.test(name)) {
-      host.middleware = name;
+      host.middleware = labeled;
       middlewareLinked += 1;
     }
   }

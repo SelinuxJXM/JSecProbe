@@ -43,8 +43,34 @@ describe('normalizeIdentifiedAsset 字段语义纠正', () => {
 
 describe('linkHostedComponents 数据库/中间件字段补齐', () => {
   const asset = (o: Record<string, unknown>) => Object.assign(
-    { category: 'other_asset', name: '', os: '', dbSystem: '', middleware: '' }, o
+    { category: 'other_asset', name: '', os: '', version: '', dbSystem: '', middleware: '' }, o
   );
+
+  it('management_platform 的 os（所在设备名称）+version 交叉填入服务器行（名称+版本）', () => {
+    const input = [
+      asset({ category: 'server_storage', name: 'A服务器', os: 'CentOS 7.9' }),
+      asset({ category: 'management_platform', name: 'Oracle 数据库', os: 'A服务器', version: '11g' }),
+      asset({ category: 'management_platform', name: 'Nginx', os: 'A服务器', version: '1.24' }),
+    ];
+    const r = linkHostedComponents(input);
+    const host = r.assets.find(a => a.name === 'A服务器')!;
+    expect(host.dbSystem).toBe('Oracle 数据库 11g');
+    expect(host.middleware).toBe('Nginx 1.24');
+    expect(r.dbLinked).toBe(1);
+    expect(r.middlewareLinked).toBe(1);
+    // 来源管理平台资产保持不变，两处交叉一致
+    expect(r.assets[1].name).toBe('Oracle 数据库');
+    expect(r.assets[1].os).toBe('A服务器');
+    expect(r.assets[1].version).toBe('11g');
+  });
+
+  it('名称已含版本时不重复拼接', () => {
+    const r = linkHostedComponents([
+      asset({ category: 'server_storage', name: 'S' }),
+      asset({ category: 'management_platform', name: 'Oracle 11g 数据库', os: 'S', version: '11g' }),
+    ]);
+    expect(r.assets[0].dbSystem).toBe('Oracle 11g 数据库');
+  });
 
   it('独立数据库与中间件资产的 os 精确指向服务器时，补进服务器空字段', () => {
     const input = [
