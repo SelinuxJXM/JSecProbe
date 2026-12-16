@@ -1,93 +1,122 @@
 # JSecProbe
 
-JSecProbe（等级保护现场测评系统）是一个用于网络安全等级保护（等保2.0）现场测评的桌面工具。
+> 等级保护现场测评系统 · 当前版本 **v3.0.4**
 
-因标准库中的检查标准可以随意导入，因此可认为不止支持等保测评现场记录，任何安全检查都可。
+JSecProbe 是一款面向网络安全等级保护（等保 2.0）现场测评工作的桌面工具，覆盖从单位建档、测评准备、现场核查、分析评价到结果出具的完整业务链路。
 
-支持项目管理、系统构成录入、自动化核查、AI辅助分析等功能。
+标准库支持导入与扩展，测评项可随标准灵活增减，因此工具不只用于等保现场记录，同样适用于其他类型的安全检查记录与分析。工具内置 AI 辅助能力，可基于文件、命令执行结果、截图等材料生成测评记录、问题描述与整改建议。
 
-支持AI分析文件、命令执行结果、截图等自动生成测评结果记录。
+> **源码开放策略**：自 3.0 版本起，JSecProbe 源码不再开源。公开仓库仅提供安装包、README 与产品白皮书；源码及涉及个人敏感信息的文件仅作本地存档，不对外发布。详见文末「源码开放策略」。
 
-支持AI分析生成问题描述、整改建议描述。
+## 功能特性
 
-## ✨ 功能特性
+### 总览
 
-- **项目管理**：创建和管理多个测评项目
-- **系统构成**：录入和导出被测系统的资产信息（机房、网络设备、安全设备、服务器、数据库、业务应用等）
-- **等保测评**：基于 GB/T 22239-2019 标准的测评项管理
-- **自动化核查**：内置核查命令库，支持自动化安全检查
-- **AI 集成**：支持接入 AI API（如 DeepSeek、OpenAI）辅助分析
-- **报告生成**：自动生成测评总结分析报告
-- **数据备份**：定时自动备份项目数据
-- **知识库**：内置等保相关知识和操作指南
-- **注意事项**：卸载前一定要进行数据备份或保留根目录下的JSecProbeData目录
+- **数据概览**：项目与测评数据的统计视图。
+- **项目列表**：测评项目入口，支持项目导入/导出、按分组生成项目合册报告。
 
-## 🖥️ 技术栈
+### 单位档案
 
-- **前端**：Vue 3 + TypeScript + Element Plus + Vite
-- **后端**：Electron + Node.js
-- **数据库**：SQLite (better-sqlite3)
-- **ORM**：Drizzle ORM
-- **构建**：Vite + Electron Builder
+- 分「被测单位」与「测评单位」两类档案，支持按名称、统一社会信用代码、联系人、电话搜索。
+- 可设置默认测评单位，新建项目时自动带入。
+- 新建项目时填写的被测单位信息自动归入档案库；在「单位名称」框输入即可模糊检索已有档案并一键回填全部字段，同名更新、无同名新建。
 
-## 🚀 快速开始
+### 测评准备
 
-### 环境要求
+页内以 Tab 切换，默认进入「系统构成」：
 
-- Node.js >= 18.0.0
-- npm >= 9.0.0
+- **测评概述**：被测系统基本信息与测评范围。
+- **系统构成**：按 12 类资产登记（机房、网络边界、网络设备、安全设备、服务器与存储、终端、业务应用、数据资源、密码产品、安全人员等），支持 Excel 导入导出、AI 识别可能缺失的资产类别。
+- **网络结构**：网络拓扑与结构记录。
+- **安全扩展**：仅当系统选择了云计算 / 大数据等扩展类型时显示。
 
-### 安装依赖
+测评项按「最低适用等级 ≤ 项目等级 ≤ 最高适用等级」统一过滤，进度统计、测评项列表、导出与现场核查口径一致。v3.0.0 起 34 份行业标准与 2 份国标（合计 36 条标准、16,331 条测评项）随程序内置，开箱即用。
 
-```bash
-npm install
-```
+### 现场核查
 
-### 开发模式
+- 表格式核查记录，列包含结论、符合性判定、关键证据点与附件。
+- 类 Excel 的单元格交互：单击选中、双击编辑、拖拽框选、Ctrl 多选、Delete 清空，支持多单元格复制粘贴（含带换行的单元格）。
+- 结论按核查点逐条记录，长文本在单元格内滚动显示；支持截图管理与 OCR 文字识别辅助录入。
+- 资产进度由后端一次性统计，进入页面即显示真实值。
+- 提供 AI 推荐、结果分析等辅助能力。
 
-```bash
-npm run dev
-```
+### 分析评价
 
-### 构建打包
+页内以 Tab 切换：
 
-> 当前仅提供 Windows 构建目标（`build.win.target: nsis / portable`）。
+| Tab | 说明 |
+| :--- | :--- |
+| 风险分析 | 问题风险等级判定、威胁分析、高风险判定指引定级 |
+| 整改建议 | 问题的整改建议生成与维护 |
+| 问题修正 | 缓解措施、严重程度变化按组统一维护与回写 |
+| 重大风险隐患 | 两阶段识别与三要素分析 |
+| 安全措施 | 单项测评结果分析 |
+| 验证测试 | 接入点漏洞扫描统计与渗透测试问题记录 |
 
-```bash
-# 打包为 Windows 安装程序（exe + blockmap + latest.yml）
-npm run build:win
+各页支持 AI 辅助分析与 Excel 导出（导出合并规则与表格一致）。
 
-# 打包为 Windows 便携版（免安装，单文件 exe）
-npm run build:portable
+### 结果出具（文档中心）
 
-# 完整构建流程（含类型检查，输出到 dist/ 并准备发布产物）
-npm run build:win:full
-```
+- **现场测评核查报告**：可按固定标准模板生成，支持 Word / PDF 格式与批量生成。
+- **网络安全等级保护测评报告（2025 版）**：按内置模板生成，同样支持批量生成。
+- 生成记录逐条留库，可打开或删除；报告时间、生成格式可在生成配置中指定。
 
-> macOS / Linux 产物需在对应平台上构建（electron-builder 的 dmg 目标依赖 macOS），
-> 本项目未提供 `build:mac` / `build:linux` 脚本。
+### 工具与资源
 
-## 📁 项目结构
+- **智能辅助**：多轮对话、知识问答、命令推荐等 AI 能力，可指定项目与模型。
+- **知识平台**：命令台（内置核查命令与一键核查命令）、资料库（导入指导书、上传文档）。
 
-```
-├── electron/              # Electron 后端代码
-│   ├── db/               # 数据库相关（Schema、迁移）
-│   ├── ipc/              # IPC 进程间通信处理器
-│   ├── services/          # 业务逻辑服务
-│   └── main/              # 主进程入口
-├── src/                   # 前端源码
-│   ├── views/             # 页面视图
-│   ├── components/        # 公共组件
-│   ├── stores/            # Pinia 状态管理
-│   ├── router/            # 路由配置
-│   └── styles/            # 样式文件
-├── shared/                # 前后端共享类型定义
-├── resources/             # 资源文件
-├── build/                 # 构建配置
-└── package.json           # 项目配置
-```
+### 系统设置
 
-## 🖼️ 界面展示
+- 常规设置、用户管理、操作日志、外链管理、标准库、测评点、系统维护。
+- 数据备份与恢复、应用版本与自动更新检查。
+- 归档后的系统进入阶段页时全局只读，防止误改。
+
+## AI 能力
+
+- **云端模式**：采用 OpenAI 兼容接口，可配置多个模型并设置优先级；主模型不可用时自动切换。支持 HTTP/HTTPS/SOCKS5 代理或直连，API Key 加密存储。
+- **本地模式**：支持 Ollama 与 Herdsman（牧马人）两种本地引擎，本地模式下默认开启 OCR 预处理。
+- **提示词可配置**：覆盖现场核查、风险分析、整改建议、问题修正、重大风险隐患、报告生成等多个环节的功能键提示词均可在界面中自定义；内置强制写作纪律（事实锚定、以测评对象作主语、脱敏与结果枚举中文化等）在调用时追加，用户自定义模板不会被升级覆盖。
+
+## 技术栈
+
+- **前端**：Vue 3 + TypeScript + Element Plus + Vite + Pinia + Vue Router + ECharts
+- **桌面端**：Electron
+- **数据库**：SQLite（better-sqlite3）+ Drizzle ORM
+- **文档处理**：docx / docxtemplater（报告模板）、exceljs（Excel 导入导出）
+- **辅助能力**：tesseract.js（OCR）、sharp（图像处理）
+- **测试**：Vitest + happy-dom
+- **构建**：electron-builder
+
+## 获取与安装
+
+JSecProbe 以编译后的 Windows 程序分发，源码不随程序提供。
+
+- **运行环境**：Windows 系统；无需预先安装 Node.js 或其他运行时依赖。
+- **安装版**：下载 `JSecProbe-Setup-<版本号>.exe`，按向导安装，可创建桌面与开始菜单快捷方式。
+- **便携版**：下载 `JSecProbe-Portable-<版本号>.exe`，免安装直接运行。
+- **更新**：程序内置自动更新检查，可在「系统设置」中手动检查；更新源为 GitHub Releases 与 GitCode Releases，国内网络优先使用后者。
+- **白皮书**：`docs.html` 提供完整产品说明，可直接在浏览器打开。
+
+> 当前仅提供 Windows 版本，未发布 macOS / Linux 安装包。
+
+## 数据存储与备份
+
+- 生产环境默认数据目录为**当前用户文档目录**下的 `JSecProbeData`，无需管理员权限，多用户之间天然隔离。
+- 旧版本默认路径 `C:\JSecProbeData` 会在启动时自动迁移到新目录。
+- 数据备份与恢复入口位于「系统设置 → 常规设置」。卸载、重装或升级前请务必先备份，或完整保留 `JSecProbeData` 目录。
+- 报告模板、知识平台资料等随程序资源分发，升级不会覆盖用户项目数据。
+
+## 默认账号
+
+首次初始化时创建的默认管理员账号：
+
+- 用户名：`admin`
+- 密码：`admin123`
+
+> 首次登录后请立即修改默认密码。
+
+## 界面展示
 
 | 登录页 | 主界面 | 项目列表 |
 | :--- | :--- | :--- |
@@ -97,23 +126,14 @@ npm run build:win:full
 | :--- | :--- | :--- |
 | ![系统构成](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/04-系统构成.png) | ![现场核查](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/05-现场核查.png) | ![问题清单](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/06-问题清单.png) |
 
-| AI分析 | 知识库 | 系统设置 |
+| AI分析 | 知识平台 | 系统设置 |
 | :--- | :--- | :--- |
-| ![AI分析](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/07-AI分析.png) | ![知识库](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/08-知识库.png) | ![系统设置](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/09-系统设置.png) |
+| ![AI分析](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/07-AI分析.png) | ![知识平台](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/08-知识库.png) | ![系统设置](https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/main/screenshots/09-系统设置.png) |
 
-## 📝 默认账号
+## 联系方式
 
-开发模式下默认管理员账号：
-
-- 用户名：`admin`
-- 密码：`admin123`
-
-> ⚠️ 生产环境请务必修改默认密码！
-
-## 🤝 联系方式
-
-- **技术支持邮箱**: SelinuxJ@163.com
-- **书签导航**: https://www.soer.ccwu.cc/Nav/
+- 技术支持邮箱：SelinuxJ@163.com
+- 书签导航：https://www.soer.ccwu.cc/Nav/
 
 <div align="center">
 
@@ -123,20 +143,12 @@ npm run build:win:full
 
 </div>
 
----
+## 源码开放策略
 
-## 🤝 贡献指南
+- **3.0 及以上版本源码不再开源**。公开仓库仅提供编译后的安装包、README 与产品白皮书（`docs.html`），不再提供源代码。
+- 源码及涉及个人敏感信息的文件仅作本地存档，按「程序名 + 版本号」命名打包保存，不上传到任何公开仓库或发布源。
+- 由此带来的不便敬请谅解。如需功能反馈或问题支持，可通过下方联系方式反馈。
 
-1. Fork 本项目
-2. 创建您的功能分支 (`git checkout -b feature/AmazingFeature`)
-3. 提交您的更改 (`git commit -m 'Add some AmazingFeature'`)
-4. 推送到分支 (`git push origin feature/AmazingFeature`)
-5. 打开 Pull Request
+## 免责声明
 
-## 📄 License
-
-本项目基于 [MIT](LICENSE) 许可证开源。
-
-## ⚠️ 免责声明
-
-本工具仅用于合法的安全测评活动。使用本工具进行任何未经授权的安全测试行为，后果由使用者自行承担。
+本工具仅用于合法授权的等级保护测评与安全检查活动。使用本工具进行任何未经授权的安全测试行为，后果由使用者自行承担。
