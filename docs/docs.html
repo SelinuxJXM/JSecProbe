@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.4</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.5</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.4 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.5 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1822,12 +1822,23 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.5</td><td>V3.0.5</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>修复纯图片型 Word 附件（如 Windows Server 配置截图文档）AI 分析失败：多模态网关对单请求图片数有硬上限，原有链路把图片数超限当作普通请求错误，四个模型依次失败后整批报错</li>
+                <li>端点能力自适应：按网关声明的图片数上限自动分组多轮，全部证据均参与判定、从严合并，不再裁剪丢弃图片；任一轮失败整批报错、零回填</li>
+                <li>测评记录写作口径治理：未落实项用单个「未」字限定谓语，清理查找过程描述与名词化收尾；回填主语护栏纠正主机名误填</li>
+                <li>附录 D 新增 V2.0.5 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.4，对应 V3.0.4）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.5，对应 V3.0.5）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
