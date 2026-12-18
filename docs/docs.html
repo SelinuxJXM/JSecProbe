@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.7</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.8</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.7 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.8 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1857,12 +1857,22 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.8</td><td>V3.0.8</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>AI 证据转写改为保守分组起步：端点图片上限未知时按每组 4 张分批处理，不再先以全量图片试出输出截断、再整批丢弃重转，消除无效耗时</li>
+                <li>输出截断细分上限同样以保守值起步，仅当更小分组仍截断才终止并提示更换输出预算更大的模型</li>
+                <li>附录 D 新增 V2.0.8 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.7，对应 V3.0.7）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.8，对应 V3.0.8）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
