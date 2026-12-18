@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.6</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.7</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.6 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.7 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1844,12 +1844,25 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.7</td><td>V3.0.7</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>AI 分析健壮性增强：阶段二输出截断时自动对半拆批重试；网关不接受 system 消息结构时同端点兼容重试；阶段一转写截断自动细分图片组重试</li>
+                <li>单行 AI 分析对齐两阶段链路：先穷尽转写全部证据、再基于文字判分，与批量共用唯一转写实现；OCR 与纯文本证据保持原链路</li>
+                <li>docx 内嵌图片落盘为可点击附件，参与判定的证据文件均可核查</li>
+                <li>结论写作纪律优化：无对应资产名时省略主语、不再写「该测评对象」；编号结论强制独立成行，回填时自动规整换行</li>
+                <li>系统列表移除冗余的「被测单位」列并优化列宽分布</li>
+                <li>附录 D 新增 V2.0.7 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.6，对应 V3.0.6）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.7，对应 V3.0.7）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
