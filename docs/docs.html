@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.9</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.10</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.9 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.10 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -718,7 +718,7 @@ body {
           <tr><td>构建工具</td><td>Vite 5 + electron-builder</td><td>快速构建，Windows 打包</td></tr>
           <tr><td>数据库</td><td>SQLite (better-sqlite3)</td><td>轻量级嵌入式数据库，无需部署</td></tr>
           <tr><td>ORM</td><td>Drizzle ORM</td><td>类型安全的数据库操作</td></tr>
-          <tr><td>报告引擎</td><td>docx + printToPDF</td><td>支持 Word/PDF 双格式</td></tr>
+          <tr><td>报告引擎</td><td>docx 库直接生成</td><td>统一输出 Word（.docx）</td></tr>
           <tr><td>OCR 引擎</td><td>tesseract.js</td><td>截图文字识别</td></tr>
           <tr><td>AI 接口</td><td>OpenAI 兼容 API / Ollama</td><td>云端+本地双模式</td></tr>
           <tr><td>图像处理</td><td>sharp</td><td>图片压缩、格式转换</td></tr>
@@ -959,12 +959,14 @@ body {
       <h3 id="h3-37报告生成">3.7 报告生成</h3>
       <p><strong>功能入口</strong>：问题清单 → 生成报告</p>
       <h4 id="h4-371报告模板">3.7.1 报告模板</h4>
+      <p>只提供一种报告模板：勾选需要的章节后，所有内容按统一的版式与编号输出（不再区分简洁版 / 标准版 / 详细版）。</p>
       <table>
-        <thead><tr><th>模板类型</th><th>适用场景</th></tr></thead>
+        <thead><tr><th>可选章节</th><th>说明</th></tr></thead>
         <tbody>
-          <tr><td>简洁版</td><td>快速预览、内部沟通</td></tr>
-          <tr><td>标准版</td><td>正式交付的测评报告</td></tr>
-          <tr><td>详细版</td><td>专家评审、监管报送</td></tr>
+          <tr><td>封面 / 目录</td><td>可按需取消勾选</td></tr>
+          <tr><td>一、报告概述 / 二、项目概况 / 三、测评方法</td><td>项目与测评范围、方法说明</td></tr>
+          <tr><td>四、测评结果汇总 / 五、总体分析评价</td><td>各安全域结果、风险统计与总体评价</td></tr>
+          <tr><td>六、问题清单及分析 / 七、整改建议及规划 / 八、附录</td><td>6.1 问题汇总表 + 6.2~6.4 分等级描述；整改建议与分期计划</td></tr>
         </tbody>
       </table>
       <h4 id="h4-372报告章节结构">3.7.2 报告章节结构</h4>
@@ -989,8 +991,7 @@ body {
       <table>
         <thead><tr><th>格式</th><th>实现方式</th><th>特点</th></tr></thead>
         <tbody>
-          <tr><td>DOCX</td><td>docx 库生成</td><td>可编辑，中文字体（仿宋/宋体）</td></tr>
-          <tr><td>PDF</td><td>BrowserWindow.printToPDF</td><td>版式固定，适合打印分发</td></tr>
+          <tr><td>DOCX</td><td>docx 库生成</td><td>可编辑，中文正文用华文仿宋、标题用黑体</td></tr>
         </tbody>
       </table>
 
@@ -1251,8 +1252,8 @@ body {
       <p><strong>步骤 5：生成报告</strong></p>
       <ol>
         <li>点击「生成报告」</li>
-        <li>选择报告模板和输出格式</li>
-        <li>等待报告生成，预览并保存</li>
+        <li>勾选需要输出的章节并选择保存位置</li>
+        <li>等待报告生成，完成后自动打开</li>
       </ol>
 
       <h3 id="h3-45使用AI辅助">4.5 使用 AI 辅助</h3>
@@ -1878,12 +1879,24 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.10</td><td>V3.0.10</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>新增第 5 阶段「结果出具（文档中心）」：方案编制（2025 版）、基本情况调研表（2025 版）、现场测评核查报告、网络安全等级保护测评报告（2025 版）统一生成，支持批量生成、生成配置与生成记录留库</li>
+                <li>测评准备与分析评价改为页内 Tab 整合：系统构成 / 测评概述 / 网络结构 / 安全扩展；风险分析 / 整改建议 / 问题修正 / 重大风险隐患 / 安全措施 / 验证测试</li>
+                <li>新增「单位档案」（被测单位 / 测评单位）与知识平台大模型安全扩展资料；系统、网络设备、安全设备、服务器、数据库、应用等名称全局唯一校验</li>
+                <li>调研表与报告 Word 兼容性修复：移除打开自动更新域、清理脚注引用与定义、修正图片形状 ID、跨部件段落 ID 去重、兼容 Word 重存后占位符跨 run 拆分</li>
+                <li>附录 D 新增 V2.0.10 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.9，对应 V3.0.9）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.10，对应 V3.0.10）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
