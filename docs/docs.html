@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.15</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.16</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.15 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.16 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1942,12 +1942,24 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.16</td><td>V3.0.16</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>风险分析、整改建议、重大风险隐患、问题修正四个合并表格页：序号列与勾选列按合并块合并，每块只显示一个序号和一个复选框，勾选作用于整块</li>
+                <li>合并块分页、筛选与搜索整体处理，同一问题块的全部行始终位于同一页或同时被保留/剔除；后端 issue:list 按完整块分页并返回跨页连续序号</li>
+                <li>合并单元格内的文本与下拉修改按合并块同步写入，避免保存后合并块分裂</li>
+                <li>风险分析、整改建议、重大风险隐患默认每页至少 30 行；批量威胁识别进度弹窗补齐实际使用模型、已用/预计剩余时间与逐条进度列表</li>
+                <li>附录 D 新增 V2.0.16 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.15，对应 V3.0.15）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.16，对应 V3.0.16）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
