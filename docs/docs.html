@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.13</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.14</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.13 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.14 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1127,7 +1127,7 @@ body {
 │   ② 结构化结果 + 写操作日志（含 getCurrentOperator 身份补全）     │
 │   ③ 返回 IpcResponse{ success, data, error }                       │
 └──────────────────────────────────────────────────────────────────────┘</code></pre>
-      <p>该管线同时被 <strong>ai:chat / analyzeAssessment / batchAnalyzeScreenshots / dashboardInsight / explainStandardDiff / standardComplianceGap / identifyAssets / checkMissingAssets</strong> 共 8 个重型通道复用，是产品"AI 能力可扩展"的根基。</p>
+      <p>该管线同时被 <strong>ai:chat / analyzeAssessment / batchAnalyzeScreenshots / dashboardInsight / explainStandardDiff / standardComplianceGap / identifyAssets</strong> 共 7 个重型通道复用，是产品"AI 能力可扩展"的根基。</p>
 
       <div class="screenshot">
         <img src="https://raw.githubusercontent.com/SelinuxJXM/JSecProbe/refs/heads/main/screenshots/08-%E7%9F%A5%E8%AF%86%E5%BA%93.png" alt="JSecProbe 知识平台" loading="lazy" />
@@ -1920,12 +1920,24 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.14</td><td>V3.0.14</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>全站工具栏与行内文字按钮统一改为图标按钮，鼠标悬停显示操作名与数量提示；弹窗确认、下拉菜单、空态引导等保留文字</li>
+                <li>风险分析修复「全选全部」后只能删除当前页的问题；整改建议、重大风险隐患、整体测评、系统构成、系统列表、生成记录补齐跨页全选与批量删除</li>
+                <li>系统构成每页改为 15 行：新增行自动跳转到所在页、删除至空页自动回退；移除操作列；「下载导入模板」「导出全部分类资产」移至测评准备 Tab 行右侧；新增「虚拟设备」「测评对象」批量设置（勾选行优先，否则当前分类全部筛选结果跨页生效）</li>
+                <li>下线系统构成「AI 缺失提醒」功能；系统构成分类卡片文字缩小并单行显示，悬停显示完整名称；资料库列表恢复翻页与滚动；现场核查拖动手柄缩小</li>
+                <li>附录 D 新增 V2.0.14 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.13，对应 V3.0.13）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.14，对应 V3.0.14）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
