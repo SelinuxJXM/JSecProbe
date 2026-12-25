@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.16</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.17</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.16 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.17 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1954,12 +1954,23 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.17</td><td>V3.0.17</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>批量威胁子类识别按「测评项 + 问题描述」合并块只调用一次 AI 并展开写回，同一块威胁子类保持一致</li>
+                <li>批量风险等级判定在合并块内按「资产类型 + 重要程度」细分聚组，同属性资产同一次判定、同一等级，异属性允许不同结论</li>
+                <li>8 个批量 AI 通道统一增加本批问题 ID 白名单，拒绝编造/串批 ID 与重复 ID 覆盖，并输出告警日志</li>
+                <li>附录 D 新增 V2.0.17 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.16，对应 V3.0.16）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.17，对应 V3.0.17）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
