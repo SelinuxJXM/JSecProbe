@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.18</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.19</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.18 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.19 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1975,12 +1975,26 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.19</td><td>V3.0.19</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>接入点漏洞统计：AI 识别按主机聚合高/中/低，接入点名称由界面必填；资产匹配规则定型——纯 IP（含多 IP）只匹配五类设备资产（网络设备、安全设备、服务器及存储设备、终端、其他系统或设备）的 IP 列，URL/域名按原样匹配业务应用系统资产的 URL 列；命中后回填资产名称与系统及版本（os 列），同一资产多主机合并累加</li>
+                <li>验证测试页布局统一：接入点与渗透测试问题的删除按钮移至左侧条目、名称在左侧直接编辑，右侧仅保留表格/详情表单；渗透测试详情表单改为表格网格视觉，首行与后续行竖线对齐、左右等宽</li>
+                <li>渗透测试问题「业务系统」改为下拉选择，选项取自系统构成中业务应用系统类别的资产名称；空状态去除重复操作按钮</li>
+                <li>验证测试页「示意图描述」改为内置模板默认文案 + 前端文本域可编辑，随项目保存落库，已填内容不被模板覆盖</li>
+                <li>系统构成业务应用系统资产「IP地址」列更名为「URL地址」（Excel 导入兼容旧模板表头）</li>
+                <li>报告验证测试表格（表 3-7、表 3-8、附录 E）数据行字体统一为华文仿宋，附录 E 表头字体、对齐与行高与表 3-7 对齐</li>
+                <li>附录 D 新增 V2.0.19 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.18，对应 V3.0.18）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.19，对应 V3.0.19）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
