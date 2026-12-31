@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.23</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.24</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.23 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.24 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -1045,7 +1045,7 @@ body {
         <thead><tr><th>类型</th><th>支持扩展名</th><th>数量上限</th><th>单文件大小上限</th><th>处理方式</th></tr></thead>
         <tbody>
           <tr><td>图片</td><td>.jpg/.jpeg/.png/.gif/.bmp/.webp</td><td>20 张</td><td>10 MB</td><td>编码为 base64 塞进 <code>content</code> 数组（≤120KB 原样，更大走 sharp 压至 800×800 JPEG q60，&gt;20MB 跳过）；<strong>隐私模式</strong>下先 OCR 遮 IP 再重编码</td></tr>
-          <tr><td>文档</td><td>.pdf/.doc/.docx/.xls/.xlsx/.md/.txt/.csv/.log/.json/.xml/.html/.css/.js/.ts</td><td>10 份</td><td>20 MB（提取后 200KB 截断）</td><td>按扩展名路由：PDF 走 pdf-parse、Word 走 mammoth、Excel 走 xlsx、未知按 UTF-8 读取</td></tr>
+          <tr><td>文档</td><td>.pdf/.doc/.docx/.xls/.xlsx/.md/.txt/.csv/.log/.json/.xml/.html/.css/.js/.ts</td><td>10 份</td><td>20 MB（提取后 200KB 截断）</td><td>按扩展名路由：PDF 走 pdf-parse（扫描件无文字层时自动 OCR 前 30 页）、.docx 走 mammoth、.doc 走 word-extractor、Excel 走 xlsx、未知按 UTF-8 读取；Word（.doc/.docx）与 PDF 内嵌图片（单文档最多 20 张）提取后作为多模态图片一并交给 AI</td></tr>
         </tbody>
       </table>
       <h5>OCR 跟随系统配置</h5>
@@ -1305,7 +1305,7 @@ body {
       <p>A：支持两类附件：</p>
       <ul>
         <li><strong>图片</strong>：.jpg/.jpeg/.png/.gif/.bmp/.webp，单张 ≤ 10MB，最多 20 张；编码为 base64 塞进多模态 content 数组（≤120KB 原样，更大走 sharp 压至 800×800 JPEG q60，&gt;20MB 自动跳过）</li>
-        <li><strong>文档</strong>：.pdf/.doc/.docx/.xls/.xlsx/.md/.txt/.csv/.log/.json/.xml/.html/.css/.js/.ts，单份 ≤ 20MB（提取后 200KB 截断），最多 10 份；按扩展名路由：PDF 走 pdf-parse、Word 走 mammoth、Excel 走 xlsx、未知按 UTF-8 读取</li>
+        <li><strong>文档</strong>：.pdf/.doc/.docx/.xls/.xlsx/.md/.txt/.csv/.log/.json/.xml/.html/.css/.js/.ts，单份 ≤ 20MB（提取后 200KB 截断），最多 10 份；按扩展名路由：PDF 走 pdf-parse（扫描件无文字层时自动 OCR 前 30 页）、.docx 走 mammoth、.doc 走 word-extractor、Excel 走 xlsx、未知按 UTF-8 读取；Word（.doc/.docx）与 PDF 内嵌图片（单文档最多 20 张）提取后作为多模态图片一并交给 AI</li>
       </ul>
       <p>文字描述、图片附件、文档附件三者可同时使用，AI 会综合判断。附件落盘到 <code>JSecProbeData/ai-chat-attachments/</code>，与 AI 助手共享目录。</p>
       <p><strong>Q：AI 资产识别的 OCR 识别开关在哪里配置？隐私模式会怎么处理图片？</strong></p>
@@ -2036,12 +2036,23 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.24</td><td>V3.0.24</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>证据文档格式扩展：支持旧版 Word（.doc）的文字提取与内嵌图片（PNG/JPEG/BMP）识别，现场核查附件、AI 助手与预览链路同步支持；修复纯图片 Word 文档提取到图片后因正文为空被跳过的问题，改为带占位说明与图片一并交给多模态 AI</li>
+                <li>补齐三类 PDF 识别：纯文字 PDF 直接取文字层；扫描件 PDF 无文字层时自动 OCR 并结合整页原图；图文混排 PDF 新增内嵌位图提取（过滤小图标、单文档最多 20 张、文件名带页码），图片证据不再丢失；OCR 未识别出文字的纯图片 PDF 不再整份跳过</li>
+                <li>扫描件 OCR 页数上限由前 10 页放宽至前 30 页（单页超时兜底、结果带缓存），PDF 内嵌图片上限由 10 张放宽至 20 张</li>
+                <li>附录 D 新增 V2.0.24 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.23，对应 V3.0.23）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.24，对应 V3.0.24）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
