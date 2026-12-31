@@ -541,7 +541,7 @@ body {
   <aside class="sidebar" id="sidebar" aria-label="目录导航">
     <div class="sidebar-header">
       <div class="sidebar-title"><a href="index.html">📄 产品白皮书</a></div>
-      <div class="sidebar-subtitle">JSecProbe V3.0.24</div>
+      <div class="sidebar-subtitle">JSecProbe V3.0.25</div>
     </div>
     <nav aria-label="目录">
       <div class="toc">
@@ -679,7 +679,7 @@ body {
   <main class="content" id="main-content">
     <article class="article">
       <h1>JSecProbe 等级保护现场测评系统</h1>
-      <p class="subtitle">产品白皮书 · 当前版本 V3.0.24 · 技术标准 GB/T 22239-2019</p>
+      <p class="subtitle">产品白皮书 · 当前版本 V3.0.25 · 技术标准 GB/T 22239-2019</p>
 
       <h2 id="intro">一、产品概述</h2>
 
@@ -2047,12 +2047,24 @@ body {
               </ul>
             </td>
           </tr>
+          <tr>
+            <td>白皮书 V2.0.25</td><td>V3.0.25</td>
+            <td>
+              <ul style="margin:0 0 0 18px;padding:0;">
+                <li>问题清单类 Excel 导出统一可读性：风险分析、整改建议、问题修正、重大风险隐患四表数据行固定行高 30 磅、上下居中，按安全域/控制点/测评项分组纵向合并并保留斑马底色，统一列宽（问题描述/安全问题 60、测评对象 34、测评项 64、长文本列 64）</li>
+                <li>现场核查关键证据点附件栏重做：上传按钮固定在附件栏最左，缩略图 36px 单行横滑（按图片/Word/PDF/文本着色），隐藏原生滚动条改为越界渐隐提示 + 滚轮横向滚动；附件超出栏宽时出现「全部 N」按钮，纵向列表可预览与移除；附件栏高度计入单元格高度上限，不再撑高整行</li>
+                <li>附件预览统一复用文件预览弹窗：Word（.doc/.docx）内嵌图片一并展示，补加载中/空文档占位、并发打开竞态保护、错误原因透传与关闭即销毁；文本附件兼容 UTF-8/UTF-16/GB18030 编码；缩略图仅预加载图片，不再把整份文档编码进内存；上传与识别补齐 webp</li>
+                <li>现场核查测评项列内容上下居中；全项目梳理 10 类不同功能复用同一图标的问题并逐一替换（结果分析批量生成措施=盾牌对勾、批量生成问题=八边形感叹号），新增图标唯一性测试防回退</li>
+                <li>附录 D 新增 V2.0.25 条目</li>
+              </ul>
+            </td>
+          </tr>
 </tbody>
       </table>
 
       <hr>
       <p style="text-align:center;color:var(--gray-500);font-size:14px;padding:20px 0;">
-        <em>本文档最后更新：2026 年 12 月（V2.0.24，对应 V3.0.24）</em><br>
+        <em>本文档最后更新：2026 年 12 月（V2.0.25，对应 V3.0.25）</em><br>
         <strong>JSecProbe - 让等保测评更高效、更规范、更智能</strong>
       </p>
     </article>
